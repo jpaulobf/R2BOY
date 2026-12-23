@@ -2,8 +2,11 @@
 #define NOMINMAX
 #include "Common/RomFile.h"
 #include "Core/Board.h"
+#include "Core/IO/GameBoyButtons.h"
 #include "System/EmulationWorker.h"
 #include "Window/Window.h"
+#include "Window/VideoPresenter.h"
+#include "Window/VideoEffects.h"
 #include <imgui_internal.h>
 #include <windows.h>
 #include <algorithm>
@@ -11,7 +14,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
-#include <numeric>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 
@@ -19,8 +22,15 @@ namespace
 {
     using namespace R2BOY;
     using Clock = std::chrono::steady_clock;
-    constexpr int warmup = 360, frames = 600;
+    constexpr int warmup = 600, frames = 600;
     using State = std::vector<std::uint8_t>;
+
+    DWORD_PTR workerMask = 0;
+    void bindThread(DWORD_PTR mask)
+    {
+        if (mask && !SetThreadAffinityMask(GetCurrentThread(), mask))
+            throw std::runtime_error("invalid affinity");
+    }
 
     void require(bool ok, const char *why)
     {
@@ -36,10 +46,8 @@ namespace
     void advance(Core::Board &board, int frame)
     {
         using namespace Core::IO;
-        const auto buttons = (frame >= 120 && frame < 126) || (frame >= 240 && frame < 246)
-                                 ? BUTTON_START
-                             : frame >= 300 ? BUTTON_RIGHT | BUTTON_B | (frame % 64 < 19 ? BUTTON_A : 0)
-                                            : 0;
+        const auto buttons = (frame >= 120 && frame < 126) || (frame >= 420 && frame < 426) || (frame >= 540 && frame < 546) ? BUTTON_START :
+                             frame >= 600 ? BUTTON_RIGHT | (frame % 64 < 19 ? BUTTON_A : 0) : 0;
         board.setButtons(buttons);
         const auto target = (frame + 1ull) * 70224;
         while (board.baseClockCycles() < target)
@@ -73,7 +81,7 @@ namespace
                                 THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0),
                 "thread handle");
         const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-        const auto *pe = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + reinterpret_cast<const IMAGE_DOS_HEADER *>(base)->e_lfanew);
+        // Salva RVAs. O analisador soma a base do arquivo PE, anterior ao ASLR.
         timeBeginPeriod(1);
         std::thread sampler([&]
                             {
@@ -89,7 +97,7 @@ namespace
                 const bool valid = GetThreadContext(thread, &ctx);
                 ResumeThread(thread);
                 if (valid)
-                    addresses.push_back(ctx.Rip - base + pe->OptionalHeader.ImageBase);
+                    addresses.push_back(ctx.Rip - base);
             } });
         std::exception_ptr failure;
         try
@@ -123,10 +131,8 @@ namespace
         std::cout << (gpu ? "GPU" : "CPU") << " samples=" << addresses.size() << std::endl;
     }
 
-    void benchmark(Core::Board &board, const State &state, bool gpu, int run, State &reference, std::ofstream &out)
+    SDL_Renderer *setup(Window::Window &window, Core::Board &board, const State &state, bool gpu)
     {
-        Window::Window window;
-        require(window.open(), "window");
         bool running = true;
         const auto draw = [&]
         {
@@ -158,7 +164,19 @@ namespace
         auto *renderer = SDL_GetRenderer(native);
         const auto *driver = SDL_GetRendererName(renderer);
         require(driver && (std::string(driver) == SDL_GPU_RENDERER) == gpu, "wrong backend");
+        return renderer;
+    }
+
+    void benchmark(Core::Board &board, const State &state, bool gpu, int run, State &reference, std::ofstream &out)
+    {
+        Window::Window window;
+        require(window.open(), "window");
+        bool running = true;
+        auto *renderer = setup(window, board, state, gpu);
+        const std::string driver = SDL_GetRendererName(renderer);
         System::EmulationWorker worker;
+        if (workerMask)
+            worker.duringPresentation([] { bindThread(workerMask); }, [](auto start) { start(); });
         struct Row
         {
             double total, core, ui, prepare, present, drain;
@@ -215,7 +233,14 @@ int main(int argc, char **argv)
 {
     try
     {
-        require(argc == 4, "frame_benchmark ROM bench|sample runs");
+        require(argc == 4 || argc == 6, "frame_benchmark ROM bench|sample|verify runs [mainCPU workerCPU]");
+        if (argc == 6)
+        {
+            const unsigned mainCPU = std::stoul(argv[4]), workerCPU = std::stoul(argv[5]);
+            require(mainCPU < 64 && workerCPU < 64 && mainCPU != workerCPU, "invalid processor pair");
+            workerMask = DWORD_PTR(1) << workerCPU;
+            bindThread(std::string(argv[2]) == "sample" ? workerMask : DWORD_PTR(1) << mainCPU);
+        }
         const int runs = std::stoi(argv[3]);
         require(runs > 0, "positive runs required");
         auto rom = Common::RomFile::read(std::filesystem::u8path(argv[1]));
@@ -234,6 +259,63 @@ int main(int argc, char **argv)
         {
             for (bool gpu : {false, true})
                 sample(*board, state, gpu, runs);
+            return 0;
+        }
+        if (std::string(argv[2]) == "verify")
+        {
+            auto second = std::make_unique<Core::Board>(Core::Model::CGB);
+            second->loadCartridge(Common::RomFile::read(std::filesystem::u8path(argv[1])), "benchmark");
+            second->setAudioSampleRate(48000);
+            Window::Window window;
+            require(window.open(), "verification window");
+            auto *renderer = setup(window, *second, state, true);
+            auto *device = SDL_GetGPURendererDevice(renderer);
+            std::cout << SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, "GPU") << std::endl;
+            std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> target(
+                SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 160, 144), SDL_DestroyTexture);
+            require(target != nullptr, "verification target");
+            auto actual = std::make_unique<Common::Framebuffer>();
+            auto filtered = std::make_unique<Common::Framebuffer>();
+            const Window::PalettePreset pocket{"Pocket", {0xFFE0E8D8, 0xFFA8B8A0, 0xFF607058, 0xFF202820}};
+            const Window::DisplaySettings display;
+            bool running = true;
+            restore(*second, state, true);
+            int changed = 0, scroll = 0;
+            for (int f = warmup; f < warmup + frames; ++f)
+            {
+                const auto previous = board->framebuffer();
+                const auto x = board->read(0xff43);
+                advance(*board, f);
+                advance(*second, f);
+                drain(*board);
+                drain(*second);
+                window.pollEvents(running);
+                require(running && window.renderFrame(running, true, [&](bool layers)
+                {
+                    require(layers, "GPU fallback");
+                    return second->videoFrame(true);
+                }, true, {}), "GPU frame");
+                const auto *main = ImGui::FindWindowByID(ImHashStr(Window::MainWindowId));
+                SDL_Texture *texture = nullptr;
+                for (const auto &command : main->DrawList->CmdBuffer)
+                    if (command.UserCallback == Window::VideoDraw::render)
+                        texture = static_cast<Window::VideoDraw *>(command.UserCallbackData)->texture;
+                require(texture && SDL_SetRenderTarget(renderer, target.get()) && SDL_SetRenderScale(renderer, 1, 1) &&
+                        SDL_RenderTexture(renderer, texture, nullptr, nullptr), "GPU target");
+                std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
+                    SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+                require(surface && surface->w == 160 && surface->h == 144 &&
+                        SDL_ConvertPixels(160, 144, surface->format, surface->pixels, surface->pitch,
+                                          SDL_PIXELFORMAT_ARGB8888, actual->data(), 640), "readback");
+                require(SDL_SetRenderTarget(renderer, nullptr), "reset target");
+                const auto &expected = Window::prepareVideoFrame(board->framebuffer(), true, true, display, pocket, *filtered);
+                require(*actual == expected, "GPU pixel mismatch");
+                require(board->framebuffer() == second->framebuffer(), "layer mismatch");
+                changed += previous != board->framebuffer();
+                scroll += x != board->read(0xff43);
+            }
+            std::cout << "Matched " << frames << " frames. Image changes=" << changed << " SCX changes=" << scroll
+                      << " state=" << Common::RomFile::hash(board->saveState()) << std::endl;
             return 0;
         }
         require(std::string(argv[2]) == "bench", "invalid command");
