@@ -1,18 +1,21 @@
 #pragma once
 
 #include <memory>
+#include <filesystem>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include "FileManager.h"
 #include "System/KeyboardMapping.h"
-#include "Common/Framebuffer.h"
+#include "Common/VideoRaster.h"
 #include "Common/TileSnapshot.h"
 
 union SDL_Event;
 
 namespace R2BOY::Window
 {
+    inline constexpr char MainWindowId[] = "##R2BOYMain";
+
     /**
      * Gerencia a janela SDL, os eventos e a interface Dear ImGui.
      * Apresenta o framebuffer e o seletor de ROMs, delegando o carregamento ao callback
@@ -37,6 +40,11 @@ namespace R2BOY::Window
         // Inicializa SDL/ImGui; retorna false em falha e true se já estiver aberta.
         // Os demais métodos públicos exigem que open() tenha retornado true.
         bool open();
+
+        // Chamar após conectar os callbacks para aplicar a restauração automática.
+        void initializeProfiles(std::filesystem::path directory = {});
+        // Após o perfil da ROM, carrega o estado e informa o slot (zero se não houver).
+        void setAutoLoadLastStateCallback(std::function<int()> callback);
 
         // Encaminha eventos ao ImGui e pode definir running como false ao solicitar saída.
         using InputHandler = std::function<void(const SDL_Event &, bool)>;
@@ -71,8 +79,8 @@ namespace R2BOY::Window
         // Atualiza a janela de diagnóstico mesmo com a janela principal minimizada.
         void renderTileViewer();
 
-        // Atualiza imediatamente o nome do arquivo exibido após o FPS; vazio ao descarregar.
-        void setRomFileName(std::string name);
+        // Publica nome e identidade do cartucho validado. Sem ROM, limpa o perfil ativo.
+        void setRomFileName(std::string name, const std::string &identity = {});
 
         // Ação solicitada pelo menu File; deve ser consumida pela Engine.
         enum class RomAction
@@ -195,7 +203,13 @@ namespace R2BOY::Window
         // gameLoaded controla a exibição do jogo e a medição de FPS, sem consultar o Core.
         // O framebuffer é usado por referência apenas durante esta chamada.
         // dmgMode aplica Palette Preset apenas a jogos monocromáticos, inclusive no CGB.
-        bool renderFrame(bool &running, bool gameLoaded, const Common::Framebuffer &framebuffer, bool dmgMode = true);
+        // Após copiar o vídeo e os tiles, permite avançar o Core em paralelo com a apresentação.
+        bool renderFrame(bool &running, bool gameLoaded, const Common::Framebuffer &framebuffer, bool dmgMode = true,
+                         const std::function<void()> &startEmulation = {});
+
+        using FrameProvider = std::function<Common::VideoFrame(bool layers)>;
+        bool renderFrame(bool &running, bool gameLoaded, const FrameProvider &source, bool dmgMode,
+                         const std::function<void()> &startEmulation);
 
     private:
         // Mantém tipos SDL/ImGui e sua ordem de destruição fora da interface pública.

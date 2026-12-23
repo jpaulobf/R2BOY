@@ -1,8 +1,10 @@
 #include "Window.h"
 #include "FullscreenController.h"
 #include "DisplayMenu.h"
+#include "ProfileMenu.h"
 #include "VideoLayout.h"
 #include "VideoPresenter.h"
+#include "PPUGPU.h"
 #include "ConfigManager.h"
 #include "KeyboardDialog.h"
 #include "KeyboardConfig.h"
@@ -17,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
 #include <memory>
 #include <utility>
 
@@ -26,7 +29,7 @@ namespace R2BOY::Window
     {
         constexpr int screenWidth = Common::Constants::ScreenWidth;
         constexpr int screenHeight = Common::Constants::ScreenHeight;
-        const char *emuTitle = "R2BOY v0.5.1";
+        const char *emuTitle = "R2BOY v" R2_APP_VERSION;
 
         // Cada linha corresponde a uma posição do bloco, do tom claro ao escuro.
         // Creme, areia e rosa queimado convergem para sombras marrons e bordô.
@@ -45,7 +48,7 @@ namespace R2BOY::Window
             {0xFFD5EBE8, 0xFF76B5B6, 0xFF296D7C, 0xFF102E40},
         }};
 
-        constexpr std::array<PalettePreset, 12> palettePresets{{
+        constexpr std::array<PalettePreset, PaletteCount> palettePresets{{
             {"Default", {0xFFFFFFFF, 0xFFAAAAAA, 0xFF555555, 0xFF000000}},
             {"Classic Green", {0xFF9BBC0F, 0xFF8BAC0F, 0xFF306230, 0xFF0F380F}},
             {"Pocket", {0xFFE0E8D8, 0xFFA8B8A0, 0xFF607058, 0xFF202820}},
@@ -60,6 +63,25 @@ namespace R2BOY::Window
             {"Sameboy", {0xFFCBE59A, 0xFF7C9D3B, 0xFF3E5D1E, 0xFF0D200D}},
         }};
 
+        bool applyVSync(SDL_Renderer *renderer, SDL_Window *window, bool gpu, bool enabled, bool fastForward)
+        {
+            if (!SDL_SetRenderVSync(renderer, enabled && !fastForward ? 1 : 0))
+                return false;
+            if (!gpu || (enabled && !fastForward))
+                return true;
+
+            // No DXGI, o MAILBOX escolhido pela SDL com VSync desligado ainda pode
+            // bloquear no Present. Só TAB usa IMMEDIATE, que permite tearing.
+            // Ao soltar TAB sem VSync, a SDL já considera MAILBOX ativo e não
+            // refaz a troca sozinha. Restaura explicitamente nesse caso.
+            auto *device = SDL_GetGPURendererDevice(renderer);
+            const auto mode = fastForward ? SDL_GPU_PRESENTMODE_IMMEDIATE : SDL_GPU_PRESENTMODE_MAILBOX;
+            if (device && SDL_WindowSupportsGPUPresentMode(device, window, mode) &&
+                !SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode))
+                SDL_Log("PPUGPU: %s", SDL_GetError());
+            return true;
+        }
+
         struct SDLSession
         {
             ~SDLSession() { SDL_Quit(); }
@@ -70,18 +92,31 @@ namespace R2BOY::Window
             bool platformReady = false;
             bool rendererReady = false;
             // Cada backend só é encerrado se sua inicialização tiver sido concluída.
-            ~ImGuiSession()
+            bool attach(SDL_Window *window, SDL_Renderer *renderer)
+            {
+                platformReady = ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+                rendererReady = platformReady && ImGui_ImplSDLRenderer3_Init(renderer);
+                return rendererReady;
+            }
+
+            void detach()
             {
                 if (rendererReady)
                     ImGui_ImplSDLRenderer3_Shutdown();
                 if (platformReady)
                     ImGui_ImplSDL3_Shutdown();
+                platformReady = rendererReady = false;
+            }
+
+            ~ImGuiSession()
+            {
+                detach();
                 ImGui::DestroyContext();
             }
         };
 
         void drawInterface(SDL_Window *nativeWindow, bool &running, bool gameLoaded, FileManager &fileManager,
-                           SDL_Texture *texture, bool shaderActive, bool &bilinearFilter, bool &invertBAYB,
+                           SDL_Texture *texture, bool shaderActive, VideoDraw &videoDraw, bool &invertBAYB,
                            const Window::InvertBAYBCallback &invertBAYBCallback, DisplaySettings &display,
                            Window::RomAction &romAction, int &stateSlot,
                            bool vsyncEnabled, const std::function<void()> &toggleVSync,
@@ -94,7 +129,7 @@ namespace R2BOY::Window
                            std::array<int, 4> &channelVolumes, const Window::ChannelVolumeCallback &channelVolumeCallback,
                            bool &serialOutputEnabled, bool &rewindEnabled, int &rewindLevel,
                            bool &renderTiles, bool &renderSprites, bool &renderWindow, const Window::RenderLayersCallback &renderLayersCallback,
-                           bool &tileViewerOpen, KeyboardDialog &keyboardDialog, const KeyboardDialog::Saver &saveKeyboard)
+                           bool &tileViewerOpen, ProfileMenu &profiles, KeyboardDialog &keyboardDialog, const KeyboardDialog::Saver &saveKeyboard)
         {
             const ImGuiViewport *viewport = ImGui::GetMainViewport();
             bool openAbout = false;
@@ -111,7 +146,7 @@ namespace R2BOY::Window
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
             ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 255));
-            const bool visible = ImGui::Begin(emuTitle, nullptr, flags);
+            const bool visible = ImGui::Begin(MainWindowId, nullptr, flags);
             ImGui::PopStyleColor();
             ImGui::PopStyleVar(2);
             if (visible)
@@ -144,15 +179,17 @@ namespace R2BOY::Window
                             ImGui::EndMenu();
                         }
                         ImGui::Separator();
+                        profiles.drawAutoLoad(gameLoaded);
+                        ImGui::Separator();
                         fileManager.drawRecentMenu();
                         ImGui::Separator();
                         if (ImGui::MenuItem("Exit"))
                             running = false;
                         ImGui::EndMenu();
                     }
-                    drawDisplayMenu({nativeWindow, display, bilinearFilter, renderTiles, renderSprites, renderWindow,
+                    drawDisplayMenu({nativeWindow, display, renderTiles, renderSprites, renderWindow,
                                      renderLayersCallback, vsyncEnabled, toggleVSync, palettePresets.data(), palettePresets.size()});
-                    if (ImGui::BeginMenu("Sound"))
+                    if (ImGui::BeginMenu("Audio"))
                     {
                         if (ImGui::MenuItem("Master Sound", nullptr, &masterSound) && soundCallback)
                             soundCallback(masterSound, soundChannels);
@@ -189,20 +226,6 @@ namespace R2BOY::Window
                             keyboardDialog.setInverted(invertBAYB);
                             keyboardDialog.open();
                         }
-                        ImGui::EndMenu();
-                    }
-                    if (ImGui::BeginMenu("Debug"))
-                    {
-                        ImGui::MenuItem("Disassembler + CPU");
-                        ImGui::MenuItem("PPU / I/O Viewer");
-                        ImGui::Separator();
-                        ImGui::MenuItem("Tile Viewer", nullptr, &tileViewerOpen);
-                        ImGui::MenuItem("Tile Map Viewer");
-                        ImGui::Separator();
-                        ImGui::MenuItem("Memory Viewer");
-                        ImGui::Separator();
-                        ImGui::MenuItem("Palette Viewer");
-                        ImGui::MenuItem("OAM Viewer");
                         ImGui::EndMenu();
                     }
                     if (ImGui::BeginMenu("Hacks"))
@@ -242,6 +265,21 @@ namespace R2BOY::Window
                         ImGui::MenuItem("Enable Serial Output", nullptr, &serialOutputEnabled);
                         ImGui::EndMenu();
                     }
+                    profiles.draw();
+                    if (ImGui::BeginMenu("Debug"))
+                    {
+                        ImGui::MenuItem("Disassembler + CPU");
+                        ImGui::MenuItem("PPU / I/O Viewer");
+                        ImGui::Separator();
+                        ImGui::MenuItem("Tile Viewer", nullptr, &tileViewerOpen);
+                        ImGui::MenuItem("Tile Map Viewer");
+                        ImGui::Separator();
+                        ImGui::MenuItem("Memory Viewer");
+                        ImGui::Separator();
+                        ImGui::MenuItem("Palette Viewer");
+                        ImGui::MenuItem("OAM Viewer");
+                        ImGui::EndMenu();
+                    }
                     if (ImGui::BeginMenu("About"))
                     {
                         openAbout = ImGui::MenuItem("About R2BOY");
@@ -256,9 +294,11 @@ namespace R2BOY::Window
                 if (ImGui::BeginPopupModal("About R2BOY", &aboutVisible, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
                 {
                     ImGui::TextUnformatted("Software livre e aberto para a comunidade.");
-                    ImGui::TextUnformatted("Ver licen\xC3\xA7" "a de uso.");
+                    ImGui::TextUnformatted("Ver licen\xC3\xA7"
+                                           "a de uso.");
                     ImGui::Spacing();
-                    ImGui::TextUnformatted("Vers\xC3\xA3" "o: " R2_APP_VERSION " - Data: 13/11/2026");
+                    ImGui::TextUnformatted("Vers\xC3\xA3"
+                                           "o: " R2_APP_VERSION " - Data: 13/11/2026");
                     ImGui::EndPopup();
                 }
                 fileManager.draw();
@@ -266,24 +306,34 @@ namespace R2BOY::Window
 
                 // Frame completo, centralizado e com proporção nativa.
                 const ImVec2 available = ImGui::GetContentRegionAvail();
-                const auto layout = R2Window::videoLayout(available.x, available.y, screenWidth, screenHeight,
-                                                          display.mode == DisplayMode::FullscreenStretched);
+                const auto density = ImGui::GetIO().DisplayFramebufferScale;
+                const bool stretched = display.mode == DisplayMode::FullscreenStretched;
+                const bool integerScaling = display.integerScaling && !stretched;
+                // Alinha a imagem aos pixels físicos antes de voltar às coordenadas do ImGui.
+                const auto pixels = [integerScaling](float value)
+                {
+                    return integerScaling ? std::round(value) : value;
+                };
+                const auto layout = R2Window::videoLayout(pixels(available.x * density.x), pixels(available.y * density.y),
+                                                          screenWidth, screenHeight, stretched, integerScaling);
                 if (layout.width > 0.0f && layout.height > 0.0f)
                 {
-                    const ImVec2 size(layout.width, layout.height);
-                    const auto density = ImGui::GetIO().DisplayFramebufferScale;
-                    display.imageWidth = std::max(1, static_cast<int>(std::lround(size.x * density.x)));
-                    display.imageHeight = std::max(1, static_cast<int>(std::lround(size.y * density.y)));
+                    const ImVec2 size(layout.width / density.x, layout.height / density.y);
+                    display.imageWidth = std::max(1, static_cast<int>(std::lround(layout.width)));
+                    display.imageHeight = std::max(1, static_cast<int>(std::lround(layout.height)));
                     const ImVec2 cursor = ImGui::GetCursorScreenPos();
-                    const ImVec2 topLeft(cursor.x + layout.x, cursor.y + layout.y);
-                    if (gameLoaded)
+                    const ImVec2 topLeft((pixels(cursor.x * density.x) + layout.x) / density.x,
+                                         (pixels(cursor.y * density.y) + layout.y) / density.y);
+                    if (gameLoaded && !shaderActive)
+                    {
+                        videoDraw = {texture, {topLeft.x - viewport->Pos.x, topLeft.y - viewport->Pos.y, size.x, size.y}, display.filter, false};
+                        ImGui::GetWindowDrawList()->AddCallback(VideoDraw::render, &videoDraw);
+                    }
+                    else if (gameLoaded)
                     {
                         ImDrawList *drawList = ImGui::GetWindowDrawList();
                         const ImGuiPlatformIO &platform = ImGui::GetPlatformIO();
-                        // O backend sobrescreve o scale mode da textura; a escolha
-                        // deve acompanhar o comando de desenho do framebuffer.
-                        drawList->AddCallback(!shaderActive && bilinearFilter ? platform.DrawCallback_SetSamplerLinear
-                                                                              : platform.DrawCallback_SetSamplerNearest);
+                        drawList->AddCallback(platform.DrawCallback_SetSamplerNearest);
                         drawList->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(texture)),
                                            topLeft, ImVec2(topLeft.x + size.x, topLeft.y + size.y));
                         drawList->AddCallback(platform.DrawCallback_SetSamplerLinear);
@@ -298,18 +348,22 @@ namespace R2BOY::Window
         }
     }
 
-    struct Window::Impl
+    struct Window::Impl : SessionSettings
     {
         // Os membros são destruídos em ordem inversa: a sessão SDL permanece ativa
         // até a liberação do ImGui, do renderer e da janela nativa.
         SDLSession session;
         std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window{nullptr, SDL_DestroyWindow};
         std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer{nullptr, SDL_DestroyRenderer};
-        VideoPresenter video;
+        std::unique_ptr<VideoPresenter> video;
+        std::unique_ptr<PPUGPU> gpu;
         ImGuiSession gui;
         TileViewer tileViewer;
         TileSnapshotProvider tileSnapshotProvider;
         bool tileViewerOpen = false;
+        ProfileMenu profiles;
+        std::function<int()> autoLoadLastState;
+        bool pendingAutoLoad = false;
         ConfigManager configManager;
         FileManager fileManager{configManager};
         KeyboardConfig keyboardConfig{configManager};
@@ -317,32 +371,18 @@ namespace R2BOY::Window
         KeyboardMappingCallback keyboardMappingCallback;
         RomAction romAction = RomAction::None;
         int stateSlot = 1;
-        bool bilinearFilter = false;
-        bool invertBAYB = false;
+        VideoDraw videoDraw{};
         InvertBAYBCallback invertBAYBCallback;
-        bool vsyncEnabled = false;
         VSyncCallback vsyncCallback;
-        bool masterSound = true;
-        std::uint8_t soundChannels = 0x0F;
         SoundCallback soundCallback;
-        int soundVolume = 100;
         VolumeCallback volumeCallback;
-        std::array<int, 4> channelVolumes{100, 100, 100, 100};
         ChannelVolumeCallback channelVolumeCallback;
         bool vsyncSuppressed = false;
-        bool fastForwardEnabled = true;
         FastForwardCallback fastForwardCallback;
-        bool cpuOverclockEnabled = false;
-        int cpuOverclockPercent = 200;
         CPUOverclockPercentCallback cpuOverclockPercentCallback;
         CPUOverclockCallback cpuOverclockCallback;
-        bool unlimitedSpritesEnabled = true;
         UnlimitedSpritesCallback unlimitedSpritesCallback;
-        bool renderTiles = true, renderSprites = true, renderWindow = true;
         RenderLayersCallback renderLayersCallback;
-        bool serialOutputEnabled = false;
-        bool rewindEnabled = false;
-        int rewindLevel = 1;
         double currentFPS = 0;
         Uint64 fpsSampleStart = 0;
         unsigned presentedFrames = 0;
@@ -353,6 +393,223 @@ namespace R2BOY::Window
         DisplaySettings display;
         DisplayMode appliedMode = DisplayMode::Windowed;
         bool displayTransition = false;
+
+        // Cada driver pode exigir flags incompatíveis na janela (OpenGL, Vulkan).
+        // Prepara os novos recursos antes de desligar os backends da sessão atual.
+        bool createRenderer(const char *driver)
+        {
+            int width = screenWidth * display.scale, height = screenHeight * display.scale;
+            int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED;
+            const bool maximized = window && (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MAXIMIZED);
+            if (window)
+            {
+                SDL_GetWindowSize(window.get(), &width, &height);
+                SDL_GetWindowPosition(window.get(), &x, &y);
+            }
+            decltype(window) candidate(SDL_CreateWindow(emuTitle, width, height,
+                                                        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN),
+                                       SDL_DestroyWindow);
+            if (!candidate)
+                return false;
+            SDL_SetWindowPosition(candidate.get(), x, y);
+            decltype(renderer) next(nullptr, SDL_DestroyRenderer);
+            std::unique_ptr<PPUGPU> compute;
+            if (driver && SDL_strcmp(driver, SDL_GPU_RENDERER) == 0)
+            {
+                const auto props = SDL_CreateProperties();
+                if (!props)
+                    return false;
+                if (SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, candidate.get()) &&
+                    SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, SDL_GPU_RENDERER) &&
+                    SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "direct3d12"))
+                    next.reset(SDL_CreateRendererWithProperties(props));
+                SDL_DestroyProperties(props);
+                compute = std::make_unique<PPUGPU>();
+                if (!next || !compute->initialize(next.get()))
+                    return false;
+            }
+            else
+                next.reset(SDL_CreateRenderer(candidate.get(), driver));
+            auto presenter = std::make_unique<VideoPresenter>();
+            if (!next || !presenter->initialize(next.get()))
+                return false;
+            const bool requestVSync = !window || vsyncEnabled;
+            const bool synced = applyVSync(next.get(), candidate.get(), compute != nullptr, requestVSync, vsyncSuppressed);
+            gui.detach();
+            if (!gui.attach(candidate.get(), next.get()) || !SDL_ShowWindow(candidate.get()))
+            {
+                gui.detach();
+                if (window)
+                    gui.attach(window.get(), renderer.get());
+                return false;
+            }
+            gpu = std::move(compute);
+            video = std::move(presenter);
+            renderer = std::move(next);
+            window = std::move(candidate);
+            if (maximized)
+                SDL_MaximizeWindow(window.get());
+            display.renderer = SDL_GetRendererName(renderer.get());
+            display.gpuEnabled = gpu != nullptr;
+            if (!gpu && display.renderer != SDL_GPU_RENDERER)
+                display.cpuRenderer = display.renderer;
+            vsyncEnabled = requestVSync && synced;
+            if (vsyncCallback && requestVSync != vsyncEnabled)
+                vsyncCallback(vsyncEnabled);
+            updateTitle();
+            if (tileViewer.isOpen())
+                tileViewer.snapTo(window.get());
+            return true;
+        }
+
+        bool applyRenderer()
+        {
+            const auto driver = std::exchange(display.pendingRenderer, {});
+            if (driver.empty())
+                return true;
+            display.rendererFailed = false;
+            const bool requestGPU = driver == SDL_GPU_RENDERER;
+            if (requestGPU)
+                display.gpuFailed = false;
+            if (display.renderer != driver || display.gpuEnabled != requestGPU)
+            {
+                displayTransition = true;
+                if (!createRenderer(driver.c_str()))
+                {
+                    std::cerr << "Renderer " << driver << ": " << SDL_GetError() << '\n';
+                    display.gpuFailed = requestGPU;
+                    display.rendererFailed = !requestGPU;
+                    return gui.rendererReady;
+                }
+            }
+            if (!requestGPU)
+                configManager.setValue("renderer", display.renderer);
+            return true;
+        }
+
+        Profile captureProfile() const
+        {
+            Profile profile;
+            static_cast<SessionSettings &>(profile) = *this;
+            profile.video = display;
+            profile.resolution = display.resolution.selected();
+            profile.keys = keyboardDialog.mapping();
+            profile.gpu = display.gpuEnabled;
+            for (std::size_t i = 0; i < renderBackends.size(); ++i)
+                if (display.cpuRenderer == renderBackends[i].driver)
+                    profile.renderer = static_cast<int>(i);
+            return profile;
+        }
+
+        void applyProfile(const Profile &profile)
+        {
+            // Os perfis alteram apenas a sessão, sem gravar os padrões do config.ini.
+            const char *cpu = profile.renderer < 0 ? nullptr : renderBackends[profile.renderer].driver;
+            display.pendingRenderer.clear();
+            display.rendererFailed = display.gpuFailed = false;
+            if (profile.gpu && display.gpuAvailable && !gpu)
+                display.gpuFailed = !createRenderer(SDL_GPU_RENDERER);
+            if (profile.gpu && gpu)
+            {
+                if (cpu)
+                    display.cpuRenderer = cpu;
+            }
+            else
+            {
+                display.gpuFailed = profile.gpu;
+                if ((!cpu || display.renderer != cpu) && !createRenderer(cpu))
+                {
+                    display.rendererFailed = true;
+                    if (display.renderer != "software")
+                        createRenderer("software");
+                }
+            }
+            if (!gui.rendererReady)
+                throw std::runtime_error("Renderer initialization failed");
+
+            static_cast<VideoOptions &>(display) = profile.video;
+            if (profile.resolution < 0)
+                display.resolution.selectDesktop();
+            else
+                display.resolution.select(window.get(), profile.resolution);
+            display.pending = true;
+            displayTransition = true;
+            const bool previousVSync = vsyncEnabled;
+            static_cast<SessionSettings &>(*this) = profile;
+            if (!applyVSync(renderer.get(), window.get(), gpu != nullptr, vsyncEnabled, vsyncSuppressed))
+                vsyncEnabled = previousVSync;
+            if (vsyncCallback && vsyncEnabled != previousVSync)
+                vsyncCallback(vsyncEnabled);
+            keyboardDialog.setMapping(profile.keys);
+            keyboardDialog.setInverted(invertBAYB);
+            if (keyboardMappingCallback)
+                keyboardMappingCallback(profile.keys);
+            if (invertBAYBCallback)
+                invertBAYBCallback(invertBAYB);
+            if (soundCallback)
+                soundCallback(masterSound, soundChannels);
+            if (volumeCallback)
+                volumeCallback(soundVolume);
+            if (channelVolumeCallback)
+                for (unsigned i = 0; i < channelVolumes.size(); ++i)
+                    channelVolumeCallback(i, channelVolumes[i]);
+            if (fastForwardCallback)
+                fastForwardCallback(fastForwardEnabled);
+            if (cpuOverclockPercentCallback)
+                cpuOverclockPercentCallback(cpuOverclockPercent);
+            if (cpuOverclockCallback)
+                cpuOverclockCallback(cpuOverclockEnabled);
+            if (unlimitedSpritesCallback)
+                unlimitedSpritesCallback(unlimitedSpritesEnabled);
+            if (renderLayersCallback)
+                renderLayersCallback(renderTiles, renderSprites, renderWindow);
+            updateTitle();
+        }
+
+        void performProfile(ProfileCommand command)
+        {
+            const auto [action, scope] = command;
+            try
+            {
+                if (action == ProfileAction::Defaults)
+                    applyProfile(Profile{});
+                else if (profiles.store)
+                {
+                    auto &store = *profiles.store;
+                    if (action == ProfileAction::Save)
+                        store.save(captureProfile(), scope);
+                    else if (action == ProfileAction::Restore)
+                        applyProfile(store.restore(scope));
+                    else if (action == ProfileAction::ToggleAuto)
+                        store.setAutomatic(!store.automatic(scope), scope);
+                    else if (action == ProfileAction::Delete)
+                        store.erase(scope);
+                }
+            }
+            catch (const std::exception &error)
+            {
+                std::cerr << "Profiles: " << error.what() << '\n';
+            }
+        }
+
+        void applyPendingProfile()
+        {
+            if (profiles.pending.action != ProfileAction::None)
+                performProfile(std::exchange(profiles.pending, {}));
+            if (std::exchange(pendingAutoLoad, false) && autoLoadLastState)
+            {
+                try
+                {
+                    const int slot = autoLoadLastState();
+                    if (slot >= 1 && slot <= 3)
+                        stateSlot = slot;
+                }
+                catch (const std::exception &error)
+                {
+                    std::cerr << "Auto-load Last Save-State: " << error.what() << '\n';
+                }
+            }
+        }
 
         void updateTitle()
         {
@@ -377,8 +634,9 @@ namespace R2BOY::Window
             if (display.pending)
             {
                 const bool fullscreen = display.mode != DisplayMode::Windowed;
-                const bool wasFullscreen = appliedMode != DisplayMode::Windowed;
-                if (fullscreen != wasFullscreen)
+                // Dois perfis em tela cheia podem usar resoluções ou janelas SDL diferentes.
+                const bool wasFullscreen = (SDL_GetWindowFlags(nativeWindow) & SDL_WINDOW_FULLSCREEN) != 0;
+                if (fullscreen || wasFullscreen)
                 {
                     if (fullscreen ? !display.resolution.enter(nativeWindow)
                                    : !display.resolution.leave(nativeWindow))
@@ -446,46 +704,30 @@ namespace R2BOY::Window
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         auto state = std::make_unique<Impl>();
-        state->window.reset(SDL_CreateWindow(
-            emuTitle, screenWidth * state->display.scale, screenHeight * state->display.scale,
-            SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY));
-        if (!state->window)
-        {
-            std::cerr << "Failed to create window: " << SDL_GetError() << '\n';
-            return false;
-        }
-        if (!SDL_SetWindowPosition(state->window.get(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED))
-        {
-            // Alguns sistemas de janelas não permitem posicionamento pela aplicação.
-            std::cerr << "Unable to center window: " << SDL_GetError() << '\n';
-        }
-        state->renderer.reset(SDL_CreateRenderer(state->window.get(), nullptr));
-        if (!state->renderer)
-        {
-            std::cerr << "Failed to create renderer: " << SDL_GetError() << '\n';
-            return false;
-        }
-        state->vsyncEnabled = SDL_SetRenderVSync(state->renderer.get(), 1);
-        if (!state->vsyncEnabled)
-            std::cerr << "Unable to enable VSync: " << SDL_GetError() << '\n';
-        if (!state->video.initialize(state->renderer.get()))
-            return false;
-
+        state->display.integerScaling = state->configManager.getValue("integer_scaling") != "0";
         ImGuiIO &io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         io.IniFilename = nullptr;
         ImGui::StyleColorsDark();
-        state->gui.platformReady = ImGui_ImplSDL3_InitForSDLRenderer(state->window.get(), state->renderer.get());
-        if (!state->gui.platformReady)
+#ifdef _WIN32
+        for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i)
+            if (SDL_strcmp(SDL_GetRenderDriver(i), SDL_GPU_RENDERER) == 0)
+                state->display.gpuAvailable = true;
+#endif
+        const auto saved = state->configManager.getValue("renderer");
+        const auto *hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+        const char *driver = nullptr;
+        if (!hint || !*hint)
+            for (const auto &backend : renderBackends)
+                if (saved == backend.driver)
+                    driver = backend.driver;
+        if (!state->createRenderer(driver))
         {
-            std::cerr << "Failed to initialize ImGui SDL3 backend\n";
-            return false;
-        }
-        state->gui.rendererReady = ImGui_ImplSDLRenderer3_Init(state->renderer.get());
-        if (!state->gui.rendererReady)
-        {
-            std::cerr << "Failed to initialize ImGui renderer backend\n";
-            return false;
+            std::cerr << "Renderer unavailable: " << SDL_GetError() << '\n';
+            if (!state->createRenderer("software"))
+                return false;
+            state->display.rendererFailed = true;
+            state->configManager.setValue("renderer", state->display.renderer);
         }
 
         // Publica a sessão apenas quando todos os recursos estiverem prontos;
@@ -493,6 +735,23 @@ namespace R2BOY::Window
         impl_ = std::move(state);
         impl_->fpsSampleStart = SDL_GetTicksNS();
         return true;
+    }
+
+    void Window::initializeProfiles(std::filesystem::path directory)
+    {
+        if (directory.empty())
+        {
+            std::unique_ptr<char, decltype(&SDL_free)> path(SDL_GetPrefPath("R2BOY", "R2BOY"), SDL_free);
+            if (!path)
+            {
+                std::cerr << "Profiles: " << SDL_GetError() << '\n';
+                return;
+            }
+            directory = std::filesystem::u8path(path.get()) / "profiles";
+        }
+        impl_->profiles.store.emplace(directory);
+        if (impl_->profiles.store->automatic() && impl_->profiles.store->exists())
+            impl_->performProfile({ProfileAction::Restore});
     }
 
     bool Window::acceptsGameInput() const
@@ -508,6 +767,8 @@ namespace R2BOY::Window
 
     void Window::pollEvents(bool &running, const InputHandler &inputHandler)
     {
+        // Aplica o perfil entre frames, antes da leitura dos controles do novo jogo.
+        impl_->applyPendingProfile();
         SDL_Event event;
         while (SDL_PollEvent(&event))
         {
@@ -546,6 +807,16 @@ namespace R2BOY::Window
             {
                 impl_->display.mode = DisplayMode::Windowed;
                 impl_->display.pending = true;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == SDL_GetWindowID(impl_->window.get()) &&
+                (event.key.key == SDLK_E || event.key.key == SDLK_G) && !event.key.repeat && !isMenuOpen() &&
+                (event.key.mod & SDL_KMOD_CTRL) && (event.key.mod & SDL_KMOD_SHIFT) &&
+                !(event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI)))
+            {
+                const bool game = event.key.key == SDLK_G;
+                if (!game || (impl_->profiles.store && impl_->profiles.store->hasGame()))
+                    impl_->performProfile({ProfileAction::Save, game ? ProfileScope::Game : ProfileScope::Emulator});
+                continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_O &&
                 (event.key.mod & SDL_KMOD_CTRL) != 0 && !event.key.repeat)
@@ -609,8 +880,25 @@ namespace R2BOY::Window
             impl_->tileViewer.snapTo(impl_->window.get());
     }
 
-    void Window::setRomFileName(std::string name)
+    void Window::setAutoLoadLastStateCallback(std::function<int()> callback)
     {
+        impl_->autoLoadLastState = std::move(callback);
+    }
+
+    void Window::setRomFileName(std::string name, const std::string &identity)
+    {
+        auto &profiles = impl_->profiles;
+        if (profiles.pending.scope == ProfileScope::Game)
+            profiles.pending = {};
+        if (profiles.store)
+        {
+            auto &store = *profiles.store;
+            store.selectGame(identity);
+            impl_->pendingAutoLoad = store.shouldAutoLoad();
+            // O seletor pode chamar este método durante o desenho do ImGui.
+            if (store.automatic(ProfileScope::Game) && store.exists(ProfileScope::Game))
+                profiles.pending = {ProfileAction::Restore, ProfileScope::Game};
+        }
         impl_->romFileName = std::move(name);
         impl_->updateTitle();
     }
@@ -662,7 +950,7 @@ namespace R2BOY::Window
     void Window::toggleVSync()
     {
         const bool enabled = !impl_->vsyncEnabled;
-        if (!SDL_SetRenderVSync(impl_->renderer.get(), enabled && !impl_->vsyncSuppressed ? 1 : 0))
+        if (!applyVSync(impl_->renderer.get(), impl_->window.get(), impl_->gpu != nullptr, enabled, impl_->vsyncSuppressed))
         {
             std::cerr << "Unable to change VSync: " << SDL_GetError() << '\n';
             return;
@@ -681,7 +969,7 @@ namespace R2BOY::Window
     {
         if (impl_->vsyncSuppressed == suppressed)
             return true;
-        if (!SDL_SetRenderVSync(impl_->renderer.get(), impl_->vsyncEnabled && !suppressed ? 1 : 0))
+        if (!applyVSync(impl_->renderer.get(), impl_->window.get(), impl_->gpu != nullptr, impl_->vsyncEnabled, suppressed))
         {
             std::cerr << "Unable to suppress/restore VSync: " << SDL_GetError() << '\n';
             return false;
@@ -773,8 +1061,20 @@ namespace R2BOY::Window
         return impl_->stateSlot;
     }
 
-    bool Window::renderFrame(bool &running, bool gameLoaded, const Common::Framebuffer &framebuffer, bool dmgMode)
+    bool Window::renderFrame(bool &running, bool gameLoaded, const Common::Framebuffer &framebuffer, bool dmgMode,
+                             const std::function<void()> &startEmulation)
     {
+        return renderFrame(running, gameLoaded, [&](bool)
+                           { return Common::VideoFrame{&framebuffer, nullptr}; }, dmgMode, startEmulation);
+    }
+
+    bool Window::renderFrame(bool &running, bool gameLoaded, const FrameProvider &source, bool dmgMode,
+                             const std::function<void()> &startEmulation)
+    {
+        // Trocar o renderer exige que o frame anterior do ImGui já tenha terminado.
+        impl_->applyPendingProfile();
+        if (!impl_->gui.rendererReady || !impl_->applyRenderer())
+            return false;
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -789,20 +1089,46 @@ namespace R2BOY::Window
             std::cerr << "Failed to update display mode: " << SDL_GetError() << '\n';
             return false;
         }
-        const bool shaderActive = impl_->video.prepare(impl_->window.get(), impl_->renderer.get(), impl_->display, gameLoaded);
+        const bool shaderActive = impl_->video->prepare(impl_->window.get(), impl_->renderer.get(), impl_->display, gameLoaded);
         bool titleChanged = impl_->gameWasLoaded != gameLoaded;
+        const bool wasIntegerScaling = impl_->display.integerScaling;
         const bool wasOverclockEnabled = impl_->cpuOverclockEnabled;
-        drawInterface(impl_->window.get(), running, gameLoaded, impl_->fileManager, impl_->video.texture(shaderActive), shaderActive, impl_->bilinearFilter, impl_->invertBAYB, impl_->invertBAYBCallback, impl_->display, impl_->romAction, impl_->stateSlot, impl_->vsyncEnabled, [this]()
-                      { toggleVSync(); }, impl_->fastForwardEnabled, impl_->fastForwardCallback, impl_->cpuOverclockEnabled, impl_->cpuOverclockCallback, impl_->cpuOverclockPercent, impl_->cpuOverclockPercentCallback, impl_->unlimitedSpritesEnabled, impl_->unlimitedSpritesCallback, impl_->masterSound, impl_->soundChannels, impl_->soundCallback, impl_->soundVolume, impl_->volumeCallback, impl_->channelVolumes, impl_->channelVolumeCallback, impl_->serialOutputEnabled, impl_->rewindEnabled, impl_->rewindLevel, impl_->renderTiles, impl_->renderSprites, impl_->renderWindow, impl_->renderLayersCallback, impl_->tileViewerOpen, impl_->keyboardDialog, [this](const System::KeyboardMapping &mapping)
+        impl_->videoDraw.success = true;
+        drawInterface(impl_->window.get(), running, gameLoaded, impl_->fileManager, impl_->video->texture(shaderActive), shaderActive, impl_->videoDraw, impl_->invertBAYB, impl_->invertBAYBCallback, impl_->display, impl_->romAction, impl_->stateSlot, impl_->vsyncEnabled, [this]()
+                      { toggleVSync(); }, impl_->fastForwardEnabled, impl_->fastForwardCallback, impl_->cpuOverclockEnabled, impl_->cpuOverclockCallback, impl_->cpuOverclockPercent, impl_->cpuOverclockPercentCallback, impl_->unlimitedSpritesEnabled, impl_->unlimitedSpritesCallback, impl_->masterSound, impl_->soundChannels, impl_->soundCallback, impl_->soundVolume, impl_->volumeCallback, impl_->channelVolumes, impl_->channelVolumeCallback, impl_->serialOutputEnabled, impl_->rewindEnabled, impl_->rewindLevel, impl_->renderTiles, impl_->renderSprites, impl_->renderWindow, impl_->renderLayersCallback, impl_->tileViewerOpen, impl_->profiles, impl_->keyboardDialog, [this](const System::KeyboardMapping &mapping)
                       {
                           if (!impl_->keyboardConfig.save(mapping)) return false;
                           if (impl_->keyboardMappingCallback) impl_->keyboardMappingCallback(mapping);
                           return true; });
+        if (wasIntegerScaling != impl_->display.integerScaling)
+            impl_->configManager.setValue("integer_scaling", impl_->display.integerScaling ? "1" : "0");
         titleChanged |= wasOverclockEnabled != impl_->cpuOverclockEnabled;
-        if (!impl_->video.upload(impl_->window.get(), impl_->display, palettePresets[impl_->display.palettePreset],
-                                 gameLoaded, dmgMode, shaderActive, framebuffer))
+        auto &display = impl_->display;
+        const auto &preset = palettePresets[display.palettePreset];
+        auto frame = source(impl_->gpu && gameLoaded && !shaderActive);
+        if (impl_->gpu && frame.raster)
+        {
+            if (auto *texture = impl_->gpu->present(*frame.raster, display, preset, dmgMode))
+                impl_->videoDraw.texture = texture;
+            else
+            {
+                std::cerr << "PPUGPU: " << SDL_GetError() << '\n';
+                impl_->gpu.reset();
+                display.gpuEnabled = false;
+                display.gpuFailed = true;
+                display.pendingRenderer = display.cpuRenderer;
+                frame = source(false);
+            }
+        }
+        if (frame.pixels && !impl_->video->upload(impl_->window.get(), display, preset,
+                                                  gameLoaded, dmgMode, shaderActive, *frame.pixels))
             return false;
         ImGui::Render();
+        renderTileViewer();
+        // Nenhuma leitura da Board após este ponto, inclusive pelo Tile Viewer.
+        if (startEmulation && running && gameLoaded && !isMenuOpen() && impl_->romAction == RomAction::None &&
+            impl_->profiles.pending.action == ProfileAction::None && !impl_->pendingAutoLoad)
+            startEmulation();
         const ImGuiIO &io = ImGui::GetIO();
         SDL_Renderer *renderer = impl_->renderer.get();
         // O ImGui trabalha em coordenadas lógicas; o renderer acompanha a densidade
@@ -814,12 +1140,16 @@ namespace R2BOY::Window
             return false;
         }
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+        if (!impl_->videoDraw.success)
+        {
+            std::cerr << "Failed to draw video: " << SDL_GetError() << '\n';
+            return false;
+        }
         if (!SDL_RenderPresent(renderer))
         {
             std::cerr << "Failed to present frame: " << SDL_GetError() << '\n';
             return false;
         }
-        renderTileViewer();
         // Mede apresentações reais por segundo; atualiza o título uma vez por segundo.
         const auto now = SDL_GetTicksNS();
         if (!gameLoaded || !impl_->gameWasLoaded)
