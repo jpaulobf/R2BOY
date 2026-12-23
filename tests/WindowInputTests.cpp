@@ -1,4 +1,13 @@
 #include "Window/Window.h"
+#include "System/EmulationWorker.h"
+#include "System/StateFile.h"
+#include "Core/Board.h"
+#include "Window/VideoLayout.h"
+#include "Window/VideoPresenter.h"
+#include "Window/VideoEffects.h"
+#include "Window/PPUGPU.h"
+#include "Window/ProfileStore.h"
+#include "Common/RomFile.h"
 #include "Window/ConfigManager.h"
 #include "Window/KeyboardDialog.h"
 #include "Window/TileViewer.h"
@@ -16,6 +25,11 @@
 
 namespace
 {
+    ImGuiWindow *mainWindowGui()
+    {
+        return ImGui::FindWindowByID(ImHashStr(R2BOY::Window::MainWindowId));
+    }
+
     void check(bool condition, const char *message)
     {
         if (!condition)
@@ -309,7 +323,7 @@ namespace
         };
         const auto toggle = [&]()
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             check(main != nullptr, "main window must exist");
             ImGui::ActivateItemByID(ImHashStr("Debug", 0, main->GetID("##MenuBar")));
             frame();
@@ -418,7 +432,7 @@ namespace
 
         // Fecha o modal e verifica que o foco devolvido à janela libera o teclado.
         ImGui::NewFrame();
-        ImGui::Begin("R2BOY v0.5.0", nullptr, ImGuiWindowFlags_NoNavInputs);
+        ImGui::Begin(R2BOY::Window::MainWindowId, nullptr, ImGuiWindowFlags_NoNavInputs);
         check(ImGui::BeginPopupModal("Open ROM"), "ROM selector must be open");
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -451,13 +465,14 @@ namespace
             ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
             frame();
         };
-        for (const auto *label : {"File", "Display", "Sound", "Input", "Debug", "Hacks"})
+        for (const auto *label : {"File", "Display", "Audio", "Input", "Hacks", "Profiles", "Debug"})
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ActivateItemByID(ImHashStr(label, 0, main->GetID("##MenuBar")));
             frame();
             frame();
-            check(window.isMenuOpen(), "every open menu must request emulation pause");
+            if (!window.isMenuOpen())
+                throw std::runtime_error(std::string(label) + " menu must request emulation pause");
             check(!window.acceptsGameInput(), "open menu must suppress game input");
             if (std::string(label) == "Display")
             {
@@ -500,7 +515,7 @@ namespace
               "rewind defaults to disabled with Normal granularity");
         const auto openHacks = [&]()
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             check(main != nullptr, "main window exists");
             ImGui::ActivateItemByID(ImHashStr("Hacks", 0, main->GetID("##MenuBar")));
             frame();
@@ -511,7 +526,7 @@ namespace
         };
         const auto closeMenus = [&]()
         {
-            ImGui::ClosePopupsOverWindow(ImGui::FindWindowByName("R2BOY v0.5.0"), false);
+            ImGui::ClosePopupsOverWindow(mainWindowGui(), false);
             frame();
         };
         auto *menu = openHacks();
@@ -572,7 +587,7 @@ namespace
               "all three layers must start enabled");
         const auto select = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
             frame();
             frame();
@@ -620,12 +635,12 @@ namespace
         check(window.isMasterSoundEnabled() && window.soundChannels() == 15, "sound starts fully enabled");
         const auto select = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
-            ImGui::ActivateItemByID(ImHashStr("Sound", 0, main->GetID("##MenuBar")));
+            auto *main = mainWindowGui();
+            ImGui::ActivateItemByID(ImHashStr("Audio", 0, main->GetID("##MenuBar")));
             frame();
             frame();
-            auto *menu = ImGui::FindWindowByName("Sound###Menu_00");
-            check(menu && menu->Active, "Sound menu must open");
+            auto *menu = ImGui::FindWindowByName("Audio###Menu_00");
+            check(menu && menu->Active, "Audio menu must open");
             ImGui::ActivateItemByID(menu->GetID(label));
             frame();
             ImGui::ClosePopupsOverWindow(main, false);
@@ -665,7 +680,7 @@ namespace
         frame();
         const auto select = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ActivateItemByID(ImHashStr("File", 0, main->GetID("##MenuBar")));
             frame();
             frame();
@@ -715,7 +730,7 @@ namespace
         // Seleciona cada slot pelo submenu real do ImGui.
         for (int slot : {2, 3, 1})
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ActivateItemByID(ImHashStr("File", 0, main->GetID("##MenuBar")));
             frame();
             frame();
@@ -763,7 +778,7 @@ namespace
         frame();
         const auto select = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
             frame();
             frame();
@@ -780,7 +795,7 @@ namespace
         {
             int width = 0, height = 0;
             check(SDL_GetWindowSize(native, &width, &height), "shortcut window size must be available");
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             check(width == 160 * scale && height == 144 * scale + static_cast<int>(main->MenuBarHeight),
                   "Ctrl+1 through Ctrl+5 must size the game area, excluding the menu");
             check((SDL_GetWindowFlags(native) & SDL_WINDOW_FULLSCREEN) == 0 && main->MenuBarHeight > 0,
@@ -868,7 +883,7 @@ namespace
         };
         const auto select = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             check(main != nullptr, "main ImGui window must exist");
             ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
             frame();
@@ -952,6 +967,546 @@ namespace
     }
 #endif
 
+    const R2BOY::Window::VideoDraw &videoDraw()
+    {
+        for (const auto &command : mainWindowGui()->DrawList->CmdBuffer)
+            if (command.UserCallback == R2BOY::Window::VideoDraw::render)
+                return *static_cast<const R2BOY::Window::VideoDraw *>(command.UserCallbackData);
+        throw std::runtime_error("missing SDL game image");
+    }
+
+    void verifyGPU(SDL_Renderer *renderer)
+    {
+        using namespace R2BOY;
+        Window::PPUGPU gpu;
+        check(gpu.initialize(renderer), "GPU compute pipeline initialization");
+        auto raster = std::make_unique<Common::VideoRaster>();
+        auto cpu = std::make_unique<Common::Framebuffer>();
+        auto filtered = std::make_unique<Common::Framebuffer>();
+        auto readback = std::make_unique<Common::Framebuffer>();
+        Window::DisplaySettings display;
+        std::array<std::array<std::uint32_t, 4>, 4> colors{};
+        for (unsigned i = 0; i < 16; ++i)
+            colors[i / 4][i % 4] = 0xff012345u + i * 0x0b0803;
+        const Window::PalettePreset preset{"test", colors[0], &colors};
+        std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> target(
+            SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 160, 144), SDL_DestroyTexture);
+        check(target != nullptr, "GPU verification target");
+        for (bool dmg : {false, true})
+        {
+            for (unsigned i = 0; i < raster->size(); ++i)
+            {
+                using Dot = Common::VideoDot;
+                auto &dot = (*raster)[i];
+                dot.background = ((i * 331) & 0x7fffu) | (dmg ? 0u : Dot::Color) |
+                                 ((i & 1) ? Dot::Master : 0u) | ((i & 2) ? Dot::Visible : 0u) |
+                                 ((i & 4) ? Dot::NonZero : 0u) | ((i & 8) ? Dot::Priority : 0u);
+                dot.object = ((i * 47) & 0x7fffu) | ((i & 16) ? Dot::Visible : 0u) | ((i & 32) ? Dot::Priority : 0u);
+                if (i % 11 == 0)
+                    dot = {0xffffffffu - (i % 4) * 0x555555u, Dot::Resolved};
+                (*cpu)[i] = dot.resolve();
+            }
+            for (int level : {0, 5, 25})
+            {
+                display.scanlines = level != 0;
+                display.scanlinesLevel = level;
+                auto *texture = gpu.present(*raster, display, preset, dmg);
+                check(texture && SDL_SetRenderTarget(renderer, target.get()) && SDL_SetRenderScale(renderer, 1, 1) &&
+                          SDL_RenderTexture(renderer, texture, nullptr, nullptr),
+                      "GPU composition must render");
+                std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
+                    SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+                check(surface && surface->w == 160 && surface->h == 144 &&
+                          SDL_ConvertPixels(160, 144, surface->format, surface->pixels, surface->pitch,
+                                            SDL_PIXELFORMAT_ARGB8888, readback->data(), 640),
+                      "GPU readback");
+                check(SDL_SetRenderTarget(renderer, nullptr), "restore window target");
+                const auto &expected = Window::prepareVideoFrame(*cpu, true, dmg, display, preset, *filtered);
+                check(*readback == expected, "GPU pixels must match CPU composition and filters");
+            }
+        }
+        std::cout << "DMG and CGB: 6 GPU frames matched CPU pixel for pixel.\n";
+    }
+
+    void rendererAndWorker(bool testGPU)
+    {
+        using namespace R2BOY;
+        Window::Window window;
+        check(window.open(), "renderer test window must open");
+        System::EmulationWorker worker;
+        const auto mainThread = std::this_thread::get_id();
+        std::thread::id emulationThread;
+        auto board = std::make_unique<Core::Board>(Core::Model::CGB);
+        std::vector<std::uint8_t> rom(0x8000, 0);
+        rom[0x100] = 0x18;
+        rom[0x101] = 0xfe; // JR -2
+        board->loadCartridge(std::move(rom), "renderer test");
+        bool running = true;
+        unsigned completed = 0;
+        const auto frame = [&]()
+        {
+            window.pollEvents(running);
+            const auto before = completed;
+            const bool advanced = worker.duringPresentation([&]
+                                                            {
+                check(std::this_thread::get_id() != mainThread, "emulation must run on a worker");
+                if (completed == 0)
+                    emulationThread = std::this_thread::get_id();
+                check(emulationThread == std::this_thread::get_id(), "worker must be reused");
+                const auto target = board->baseClockCycles() + 70224;
+                while (board->baseClockCycles() < target)
+                    board->step();
+                ++completed; }, [&](auto start)
+                                                            { check(window.renderFrame(running, true, [&](bool layers)
+                                                                                       { return board->videoFrame(layers); }, true, start),
+                                                                    "presentation failed"); });
+            check(running && completed == before + unsigned(advanced), "must join each submitted frame");
+            check(board->baseClockCycles() == 70224ull * completed, "switching must preserve emulated time");
+            check(!window.isMenuOpen() || !advanced, "menus must pause emulation");
+        };
+        frame();
+        frame();
+        check(completed == 2, "normal presentation must advance the worker");
+        const auto driver = []()
+        {
+            return std::string(SDL_GetRendererName(SDL_GetRendererFromTexture(videoDraw().texture)));
+        };
+        const bool dummy = SDL_strcmp(SDL_GetCurrentVideoDriver(), "dummy") == 0;
+        if (testGPU || dummy)
+        {
+            const auto previous = driver();
+            for (bool enable : {true, false})
+            {
+                ImGui::ActivateItemByID(ImHashStr("Display", 0, mainWindowGui()->GetID("##MenuBar")));
+                frame();
+                frame();
+                auto *menu = ImGui::FindWindowByName("Display###Menu_00");
+                check(menu && menu->Active, "GPU menu");
+                ImGui::ActivateItemByID(menu->GetID("Render with GPU"));
+                frame();
+                frame();
+                frame();
+                if (dummy)
+                {
+                    check(driver() == previous && videoDraw().success, "GPU failure must preserve CPU presentation");
+                    break;
+                }
+                check(driver() == (enable ? SDL_GPU_RENDERER : previous), "GPU switch and restore");
+                ImGui::ActivateItemByID(ImHashStr("Display", 0, mainWindowGui()->GetID("##MenuBar")));
+                frame();
+                frame();
+                ImGui::ActivateItemByID(menu->GetID("Render"));
+                frame();
+                frame();
+                auto *render = ImGui::FindWindowByName("Render###Menu_01");
+                check(bool(render && render->Active) == !enable, "Render must open only outside GPU mode");
+                ImGui::ClosePopupToLevel(0, true);
+                frame();
+                if (enable)
+                {
+                    auto *renderer = SDL_GetRendererFromTexture(videoDraw().texture);
+                    const auto measure = [&](bool fast)
+                    {
+                        const bool preference = window.isVSyncEnabled();
+                        check(window.setVSyncSuppressed(fast), "GPU fast-forward transition");
+                        int vsync = -1;
+                        check(SDL_GetRenderVSync(renderer, &vsync) && vsync == int(preference && !fast),
+                              "GPU must respect VSync suppression");
+                        check(window.isVSyncEnabled() == preference, "TAB must preserve the VSync preference");
+                        frame();
+                        const auto start = SDL_GetTicksNS();
+                        for (int i = 0; i < 60; ++i)
+                            frame();
+                        std::cout << "GPU VSync=" << preference << " TAB=" << fast << ": "
+                                  << 60e9 / (SDL_GetTicksNS() - start) << " fps\n";
+                        check(driver() == SDL_GPU_RENDERER, "fast-forward must keep GPU composition active");
+                    };
+                    measure(false);
+                    measure(true);
+                    measure(false);
+                    window.toggleVSync();
+                    measure(true);
+                    measure(false);
+                    window.toggleVSync();
+                    verifyGPU(renderer);
+                }
+            }
+            if (testGPU)
+            {
+                check(!dummy, "GPU verification requires a real display");
+                return;
+            }
+        }
+        const auto select = [&](const Window::RenderBackend &backend)
+        {
+            const auto previous = driver();
+            ImGui::ActivateItemByID(ImHashStr("Display", 0, mainWindowGui()->GetID("##MenuBar")));
+            frame();
+            frame();
+            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
+            check(menu && menu->Active, "Display menu must open");
+            ImGui::ActivateItemByID(menu->GetID("Render"));
+            frame();
+            frame();
+            auto *render = ImGui::FindWindowByName("Render###Menu_01");
+            check(render && render->Active, "Render submenu must open");
+            ImGui::ActivateItemByID(render->GetID(backend.label));
+            frame();
+            frame();
+            frame();
+            const auto active = driver();
+            std::cout << backend.label << " -> " << active << std::endl;
+            check(active == backend.driver || active == previous, "failed switch must retain renderer");
+            if (std::string(backend.driver) == "software")
+                check(active == "software", "Software must be selectable");
+            check(videoDraw().success, "image must remain drawable after switching");
+        };
+        for (const auto &backend : Window::renderBackends)
+        {
+            bool available = false;
+            for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i)
+                available |= SDL_strcmp(SDL_GetRenderDriver(i), backend.driver) == 0;
+            if (available)
+                select(backend);
+        }
+        select(Window::renderBackends.front());
+        const auto before = completed;
+        try
+        {
+            worker.duringPresentation([&]
+                                      { ++completed; }, [](auto start)
+                                      {
+                start();
+                throw std::runtime_error("present failure"); });
+        }
+        catch (const std::runtime_error &)
+        {
+            check(completed == before + 1, "failed presentation must wait for emulation");
+            return;
+        }
+        throw std::runtime_error("presentation error must propagate");
+    }
+
+    void autoLoadStates()
+    {
+        using namespace R2BOY;
+        constexpr auto game = Window::ProfileScope::Game;
+        constexpr auto global = Window::ProfileScope::Emulator;
+        const auto dir = std::filesystem::temp_directory_path() /
+                         ("r2boy-resume-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Window::Window window;
+        check(window.open(), "auto-load window");
+        window.initializeProfiles(dir);
+        auto board = std::make_unique<Core::Board>(Core::Model::CGB);
+        System::StateFile states(dir);
+        int attempts = 0, volumeAtLoad = 0;
+        window.setAutoLoadLastStateCallback([&]()
+                                            {
+            ++attempts;
+            volumeAtLoad = window.soundVolume();
+            return states.loadLatest(*board); });
+        bool running = true;
+        const auto frame = [&]()
+        {
+            window.pollEvents(running);
+            check(window.renderFrame(running, board->cartridge().loaded(), board->framebuffer()), "auto-load frame");
+        };
+        const auto toggle = [&](bool all)
+        {
+            ImGui::ActivateItemByID(ImHashStr("File", 0, mainWindowGui()->GetID("##MenuBar")));
+            frame();
+            frame();
+            auto *menu = ImGui::FindWindowByName("File###Menu_00");
+            check(menu && menu->Active, "File menu for auto-load");
+            ImGui::ActivateItemByID(menu->GetID(all ? "Auto-load Last Save-State (Global)" : "Auto-load Last Save-State (Current Game)"));
+            frame();
+            frame();
+            ImGui::ClosePopupsOverWindow(mainWindowGui(), false);
+            frame();
+        };
+        const auto open = [&](int id)
+        {
+            std::vector<std::uint8_t> rom(0x8000, 0);
+            rom[0x100] = static_cast<std::uint8_t>(id);
+            board->loadCartridge(std::move(rom), "test.gb");
+            window.setRomFileName("test.gb", board->cartridge().identity());
+            frame();
+            frame();
+        };
+        frame();
+        frame();
+        toggle(false);
+        check(!std::filesystem::exists(dir / "autoload"), "no per-game setting before a ROM loads");
+        open(1);
+        const auto first = board->cartridge().identity();
+        board->write(0xc000, 42);
+        states.save(*board, 3);
+        const auto saved = states.pathFor(*board, 3);
+        open(1);
+        check(attempts == 0, "auto-load starts off");
+        toggle(false);
+        Window::ProfileStore store(dir);
+        store.selectGame(first);
+        check(store.autoLoad(game) && !store.autoLoad(global) && attempts == 0, "persist choice without loading now");
+        open(2);
+        check(attempts == 0, "other ROM must not inherit choice");
+        open(1);
+        check(attempts == 1 && board->read(0xc000) == 42 && window.stateSlot() == 3, "resume and select slot");
+        board->reset();
+        frame();
+        check(attempts == 1, "reset does not resume");
+        toggle(true);
+        toggle(false);
+        Window::ProfileStore persisted(dir);
+        persisted.selectGame(first);
+        check(persisted.autoLoad(global) && persisted.autoLoad(game), "global masks and preserves game choice");
+        open(2);
+        check(attempts == 2 && window.stateSlot() == 3, "missing state leaves selection alone");
+        toggle(true);
+        open(2);
+        check(attempts == 2, "global disabled");
+        open(1);
+        check(attempts == 3 && board->read(0xc000) == 42, "original game choice restored");
+        auto profile = Window::Profile{};
+        profile.soundVolume = 37;
+        store.save(profile, game);
+        store.setAutomatic(true, game);
+        window.initializeProfiles(dir);
+        open(1);
+        check(attempts == 4 && volumeAtLoad == 37, "game profile applies before state");
+        store.erase(game);
+        std::ofstream(saved, std::ios::binary | std::ios::trunc) << "broken";
+        open(1);
+        check(attempts == 5 && board->read(0xc000) != 42 && window.stateSlot() == 3,
+              "damaged state leaves a fresh game after profile deletion");
+        window.setRomFileName({});
+        board->unloadCartridge();
+        frame();
+        check(attempts == 5, "unloading must not resume");
+        std::filesystem::remove(saved);
+        std::filesystem::remove(dir / "autoload" / (first + ".ini"));
+        std::filesystem::remove(dir / "autoload");
+        std::filesystem::remove(dir / "games");
+        std::filesystem::remove(dir / "preferences.ini");
+        std::filesystem::remove(dir);
+    }
+
+    void emulatorProfiles()
+    {
+        using namespace R2BOY;
+        const auto dir = std::filesystem::temp_directory_path() /
+                         ("r2boy-profile-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        constexpr auto game = Window::ProfileScope::Game;
+        Window::ProfileStore store(dir);
+        check(!store.automatic() && !store.automatic(game) && !store.exists(), "profiles start empty");
+        std::filesystem::create_directories(dir);
+        const std::string legacy = "version=1\nautoRestoreEmulator=1\n";
+        std::ofstream(dir / "preferences.ini", std::ios::binary)
+            << legacy << "checksum=" << Common::RomFile::hash({legacy.begin(), legacy.end()}) << "\n";
+        Window::ProfileStore old(dir);
+        check(old.automatic() && !old.automatic(game), "v1 preferences preserve emulator auto-restore");
+        old.setAutomatic(false);
+        std::vector<std::uint8_t> rom(0x8000, 0);
+        const auto first = Common::RomFile::identity(rom);
+        rom[0x100] = 1;
+        const auto second = Common::RomFile::identity(rom);
+        store.selectGame("../emulator");
+        check(!store.hasGame(), "invalid game identity must not select a profile");
+        const auto session = [&](bool restart)
+        {
+            Window::Window window;
+            check(window.open(), "profile window");
+            bool sound = true, invert = false, overclock = false;
+            System::KeyboardMapping mapping{};
+            window.setSoundCallback([&](bool enabled, std::uint8_t)
+                                    { sound = enabled; });
+            window.setInvertBAYBCallback([&](bool enabled)
+                                         { invert = enabled; });
+            window.setKeyboardMappingCallback([&](const auto &keys)
+                                              { mapping = keys; });
+            window.setCPUOverclockCallback([&](bool enabled)
+                                           { overclock = enabled; });
+            window.initializeProfiles(dir);
+            Common::Framebuffer pixels{};
+            bool running = true;
+            const auto frame = [&]()
+            {
+                window.pollEvents(running);
+                check(window.renderFrame(running, true, pixels), "profile frame");
+            };
+            frame();
+            frame();
+            const auto select = [&](const char *name, bool perGame = false)
+            {
+                ImGui::ActivateItemByID(ImHashStr("Profiles", 0, mainWindowGui()->GetID("##MenuBar")));
+                frame();
+                frame();
+                auto *menu = ImGui::FindWindowByName("Profiles###Menu_00");
+                check(menu && menu->Active, "Profiles menu");
+                ImGui::ActivateItemByID(menu->GetID(perGame ? "Game Profile" : "Emulator Profile"));
+                frame();
+                frame();
+                auto *sub = ImGui::FindWindowByName(perGame ? "Game Profile###Menu_01" : "Emulator Profile###Menu_01");
+                check(sub && sub->Active, "Profile submenu");
+                ImGui::ActivateItemByID(sub->GetID(name));
+                frame();
+                frame();
+                frame();
+            };
+            const auto checkCustom = [&]()
+            {
+                check(!sound && !window.isMasterSoundEnabled() && window.soundVolume() == 41 &&
+                          window.soundChannelVolume(1) == 29 && invert && mapping[0] == SDLK_Z &&
+                          overclock && window.cpuOverclockPercent() == 132 && window.isRewindEnabled() &&
+                          !window.isRenderSpritesEnabled() && !window.isVSyncEnabled(),
+                      "restored settings and callbacks");
+                SDL_ScaleMode filter{};
+                check(SDL_GetTextureScaleMode(videoDraw().texture, &filter) && filter == SDL_SCALEMODE_LINEAR,
+                      "restored filter");
+            };
+            if (restart)
+            {
+                checkCustom();
+                check(mainWindowGui()->MenuBarHeight == 0, "auto-restore fullscreen");
+                SDL_Event escape{};
+                escape.type = SDL_EVENT_KEY_DOWN;
+                escape.key.windowID = static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(ImGui::GetMainViewport()->PlatformHandle));
+                escape.key.key = SDLK_ESCAPE;
+                escape.key.down = true;
+                check(SDL_PushEvent(&escape), "leave restored fullscreen");
+                frame();
+                frame();
+                check(mainWindowGui()->MenuBarHeight > 0, "restored window can leave fullscreen");
+                select("Delete Profile");
+                checkCustom();
+                Window::ProfileStore remaining(dir);
+                remaining.selectGame(first);
+                check(!store.exists() && !remaining.automatic() && remaining.automatic(game) && remaining.exists(game),
+                      "global deletion must preserve game profiles and their auto-restore");
+                window.setRomFileName("other-name.gb", first);
+                frame();
+                frame();
+                check(mainWindowGui()->MenuBarHeight == 0, "persisted game auto-restore applies in fullscreen");
+                remaining.erase(game);
+                return;
+            }
+
+            select("Save Profile");
+            auto profile = store.restore();
+            check(profile.masterSound && profile.video.filter == SDL_SCALEMODE_PIXELART && !profile.gpu,
+                  "first save uses current settings");
+            profile.masterSound = false;
+            profile.soundVolume = 41;
+            profile.channelVolumes[1] = 29;
+            profile.invertBAYB = true;
+            profile.keys[0] = SDLK_Z;
+            profile.cpuOverclockEnabled = true;
+            profile.cpuOverclockPercent = 132;
+            profile.rewindEnabled = true;
+            profile.renderSprites = false;
+            profile.vsyncEnabled = false;
+            profile.video.filter = SDL_SCALEMODE_LINEAR;
+            profile.video.scale = 5;
+            store.save(profile);
+            select("Restore Profile");
+            checkCustom();
+            select("Restore Factory Defaults");
+            check(sound && !overclock && !invert && mapping == System::defaultKeyboardMapping() &&
+                      window.isRenderSpritesEnabled() && store.restore().soundVolume == 41,
+                  "factory defaults keep snapshot");
+            std::ofstream(dir / "emulator.ini", std::ios::app) << "extra";
+            select("Restore Profile");
+            check(sound && !overclock && window.soundVolume() == 100, "corrupt file must not partially apply");
+            store.save(profile);
+            select("Restore Profile");
+            checkCustom();
+            window.setRomFileName("game.gb", first);
+            store.selectGame(first);
+            select("Save Game Profile", true);
+            check(store.restore(game).soundVolume == 41, "save active game");
+            select("Restore Factory Defaults");
+            window.setRomFileName("game.gb", second);
+            store.selectGame(second);
+            check(!store.exists(game), "same filename must not share different ROM profiles");
+            select("Save Game Profile", true);
+            check(store.restore(game).soundVolume == 100, "second ROM has independent settings");
+            window.setRomFileName("renamed.gb", first);
+            frame();
+            check(window.soundVolume() == 100, "game auto-restore starts off");
+            select("Restore Game Profile", true);
+            checkCustom();
+            window.setRomFileName({});
+            select("Auto-Restore Game Profile", true);
+            window.setRomFileName("game.gb", second);
+            frame();
+            frame();
+            check(sound && window.soundVolume() == 100, "second game auto-restores");
+            window.setRomFileName("renamed.gb", first);
+            frame();
+            frame();
+            checkCustom();
+            std::ofstream(dir / "games" / (second + ".ini"), std::ios::app) << "extra";
+            window.setRomFileName("game.gb", second);
+            frame();
+            checkCustom();
+            select("Delete Game Profile", true);
+            checkCustom();
+            check(!store.exists(game) && store.exists() && Window::ProfileStore(dir).automatic(game),
+                  "game deletion leaves global profile and auto-restore intact");
+            window.setRomFileName("game.gb", second);
+            frame();
+            checkCustom();
+            window.setRomFileName("game.gb", first);
+            store.selectGame(first);
+            frame();
+            frame();
+            select("Auto-Restore Emulator Profile");
+            check(Window::ProfileStore(dir).automatic(), "auto-restore persists");
+
+            SDL_Event event{};
+            event.type = SDL_EVENT_KEY_DOWN;
+            event.key.windowID = static_cast<SDL_WindowID>(reinterpret_cast<intptr_t>(ImGui::GetMainViewport()->PlatformHandle));
+            event.key.key = SDLK_F;
+            event.key.mod = SDL_KMOD_CTRL;
+            event.key.down = true;
+            check(SDL_PushEvent(&event), "fullscreen shortcut");
+            frame();
+            frame();
+            event.key.key = SDLK_E;
+            event.key.mod = SDL_KMOD_CTRL | SDL_KMOD_SHIFT;
+            check(SDL_PushEvent(&event), "profile shortcut");
+            frame();
+            check(store.restore(game).video.mode == Window::DisplayMode::Windowed, "global shortcut keeps game snapshot");
+            event.key.key = SDLK_G;
+            check(SDL_PushEvent(&event), "game shortcut");
+            frame();
+            check(store.restore(game).video.mode == Window::DisplayMode::Fullscreen, "fullscreen game shortcut");
+            window.setRomFileName({});
+            check(SDL_PushEvent(&event), "unloaded game shortcut");
+            frame();
+            check(!std::filesystem::exists(dir / "games" / ".ini"), "shortcut requires a loaded game");
+            auto saved = store.restore();
+            check(saved.video.mode == Window::DisplayMode::Fullscreen && saved.keys == profile.keys &&
+                      saved.channelVolumes == profile.channelVolumes && saved.cpuOverclockPercent == 132,
+                  "fullscreen shortcut saves the current profile");
+            saved.video.scanlinesLevel = 13;
+            try
+            {
+                store.save(saved);
+                throw std::logic_error("invalid level accepted");
+            }
+            catch (const std::runtime_error &)
+            {
+                check(store.restore().video.scanlinesLevel == 5, "invalid save preserves previous profile");
+            }
+        };
+        session(false);
+        session(true);
+        std::filesystem::remove(dir / "games");
+        std::filesystem::remove(dir / "preferences.ini");
+        std::filesystem::remove(dir);
+    }
+
     void displayMenuControlsWindow()
     {
         R2BOY::Window::Window window;
@@ -975,7 +1530,7 @@ namespace
             int width = 0;
             int height = 0;
             check(SDL_GetWindowSize(native, &width, &height), "window size must be available");
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             check(main->MenuBarHeight > 0, "windowed mode must show the menu again");
             check(width == 160 * scale && height == 144 * scale + static_cast<int>(main->MenuBarHeight),
                   "scale must size the game area, excluding the menu");
@@ -984,7 +1539,7 @@ namespace
         };
         const auto select = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
             frame();
             frame();
@@ -1012,25 +1567,37 @@ namespace
             frame();
             check(running, "Escape must never close the emulator");
         };
+        const auto checkFilter = [](SDL_ScaleMode expected)
+        {
+            SDL_ScaleMode mode{};
+            check(SDL_GetTextureScaleMode(videoDraw().texture, &mode) && mode == expected,
+                  "SDL game texture must use the selected scaling filter");
+        };
+        checkFilter(SDL_SCALEMODE_PIXELART);
+        select("Bilinear Filter");
+        checkFilter(SDL_SCALEMODE_LINEAR);
+        select("Pixel Art");
+        checkFilter(SDL_SCALEMODE_PIXELART);
+        select("Pixel Art");
+        checkFilter(SDL_SCALEMODE_NEAREST);
+        select("Pixel Art");
+        checkFilter(SDL_SCALEMODE_PIXELART);
+
         const auto checkFullscreen = [&](bool stretched)
         {
             check((SDL_GetWindowFlags(native) & SDL_WINDOW_FULLSCREEN) != 0,
                   "fullscreen menu must enable fullscreen");
             check(SDL_GetWindowFullscreenMode(native) == nullptr,
                   "fullscreen must use the desktop without an exclusive display mode");
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             check(main->MenuBarHeight == 0, "fullscreen must not draw or reserve space for the menu");
-            const auto &vertices = main->DrawList->VtxBuffer;
-            check(vertices.Size >= 4, "game image must be drawn");
-            const ImVec2 topLeft = vertices[vertices.Size - 4].pos;
-            const ImVec2 bottomRight = vertices[vertices.Size - 2].pos;
-            const float width = bottomRight.x - topLeft.x;
-            const float height = bottomRight.y - topLeft.y;
+            const auto &rect = videoDraw().destination;
+            const float width = rect.w, height = rect.h;
             if (stretched)
                 check(std::abs(width - main->Size.x) < 1 &&
                           std::abs(height - main->Size.y) < 1 &&
-                          std::abs(topLeft.x - main->Pos.x) < 1 &&
-                          std::abs(topLeft.y - main->Pos.y) < 1,
+                          std::abs(rect.x) < 1 &&
+                          std::abs(rect.y) < 1,
                       "stretched image must fill the entire fullscreen window");
             else
                 check(std::abs(width * 144 - height * 160) < 1,
@@ -1039,7 +1606,7 @@ namespace
 
         const auto checkScanlines = [&](Uint8 brightness)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ClosePopupsOverWindow(main, false);
             frame();
             frame();
@@ -1109,7 +1676,7 @@ namespace
             ++fastForwardChanges; });
         const auto selectHack = [&](const char *label)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ClosePopupsOverWindow(main, false);
             frame();
             ImGui::ActivateItemByID(ImHashStr("Hacks", 0, main->GetID("##MenuBar")));
@@ -1157,7 +1724,7 @@ namespace
                           : position == std::string::npos,
                   "title must immediately append or remove the complete overclock warning");
             if (enabled)
-                check(title.find("R2BOY v0.5.0 | FPS: ") == 0,
+                check(title.find(" | FPS: ") < position,
                       "overclock warning must appear after the FPS value");
         };
         checkTitle(false);
@@ -1174,7 +1741,7 @@ namespace
             ++multiplierChanges; });
         const auto clickMultiplier = [&](float fraction)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ClosePopupsOverWindow(main, false);
             frame();
             ImGui::ActivateItemByID(ImHashStr("Hacks", 0, main->GetID("##MenuBar")));
@@ -1229,7 +1796,7 @@ namespace
         const auto originalFrame = framebuffer;
         const auto checkPalette = [&](const std::array<std::uint32_t, 4> &expected, unsigned brightness = 100)
         {
-            auto *main = ImGui::FindWindowByName("R2BOY v0.5.0");
+            auto *main = mainWindowGui();
             ImGui::ClosePopupsOverWindow(main, false);
             frame();
             frame();
@@ -1317,9 +1884,27 @@ namespace
             select(labels[scale - 1]);
             checkScale(scale);
         }
+        const auto small = R2Window::videoLayout(80, 90, 160, 144, false, true);
+        check(small.width == 80 && small.height == 72 && small.x == 0 && small.y == 9,
+              "below 1X the full image must remain visible");
+        const auto odd = R2Window::videoLayout(801, 719, 160, 144, false, true);
+        check(odd.width == 640 && odd.height == 576 && odd.x == 80 && odd.y == 71,
+              "odd margins must keep the centered image on whole pixels");
         check(SDL_SetWindowSize(native, 720, 600), "manual resize must succeed");
         frame();
         frame();
+        const auto checkImage = [](int width, int height, int left, int top)
+        {
+            auto *main = mainWindowGui();
+            const auto &rect = videoDraw().destination;
+            check(rect.x == left && rect.y == main->MenuBarHeight + top && rect.w == width && rect.h == height,
+                  "Integer Scaling must toggle between centered 4X and proportional 4.5X");
+        };
+        checkImage(640, 576, 40, 36);
+        select("Integer Scaling");
+        checkImage(720, 648, 0, 0);
+        select("Integer Scaling");
+        checkImage(640, 576, 40, 36);
         select("Fullscreen Stretched");
         checkFullscreen(true);
         escape();
@@ -1352,6 +1937,17 @@ int main(int argc, char **argv)
             return 0;
         }
 #endif
+        if (argc == 2 && (std::string(argv[1]) == "--renderers" || std::string(argv[1]) == "--gpu"))
+        {
+            rendererAndWorker(std::string(argv[1]) == "--gpu");
+            return 0;
+        }
+        if (argc == 2 && std::string(argv[1]) == "--profiles")
+        {
+            emulatorProfiles();
+            autoLoadStates();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--rewind")
         {
             rewindMenuControlsHistory();

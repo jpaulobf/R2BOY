@@ -125,7 +125,8 @@ namespace
         auto overlappingReload = original;
         overlappingReload.at(timer + 5) = overlappingReload.at(timer + 9) = 1;
         checksum(overlappingReload);
-        rejects([&] { board.loadState(overlappingReload); });
+        rejects([&]
+                { board.loadState(overlappingReload); });
         check(board.saveState() == original, "overlapping timer phases must preserve the session on rejection");
         const auto clockPhase = original.size() - 142;
         check(original.at(clockPhase) == 0 && original.at(clockPhase + 1) == static_cast<std::uint8_t>(color),
@@ -229,15 +230,14 @@ namespace
         constexpr std::size_t headerSize = 107;
         const auto checksum = Common::RomFile::hash({altered.begin() + headerSize, altered.end()});
         std::copy(checksum.begin(), checksum.end(), altered.begin() + headerSize - 8);
-        rejects([&] { board.loadState(altered); });
+        rejects([&]
+                { board.loadState(altered); });
         check(board.saveState() == before, "invalid clock phase must preserve the whole session");
         // PUSH BC writes FF55 first, starting GDMA before its second write.
         // Bound the diagnostic callback so a regression fails instead of hanging CTest.
         unsigned ticks = 0;
         board.setTickObserver([&](const Core::Board::Timing &)
-        {
-            check(++ticks < 1000, "DMA wait inside PUSH must finish");
-        });
+                              { check(++ticks < 1000, "DMA wait inside PUSH must finish"); });
         const auto base = board.baseClockCycles();
         check(board.step() == 52 && board.baseClockCycles() - base == 52,
               "valid PUSH must finish GDMA and its second write at the original timing");
@@ -691,6 +691,7 @@ namespace
         rejects([&]
                 { files.save(board, 1); });
         board.loadCartridge(rom(), "slots");
+        check(files.loadLatest(board) == 0, "missing slots start normally");
         rejects([&]
                 { files.load(board, 1); });
         for (int slot = 1; slot <= 3; ++slot)
@@ -703,6 +704,12 @@ namespace
             files.load(board, slot);
             check(board.read(0xC000) == slot, "Each slot must retain independent state");
         }
+        const auto now = std::filesystem::file_time_type::clock::now();
+        for (int slot = 1; slot <= 3; ++slot)
+            std::filesystem::last_write_time(files.pathFor(board, slot), now - std::chrono::hours(1));
+        check(files.loadLatest(board) == 1, "equal timestamps prefer the first slot");
+        std::filesystem::last_write_time(files.pathFor(board, 2), now);
+        check(files.loadLatest(board) == 2 && board.read(0xC000) == 2, "resume most recent slot by timestamp");
         board.write(0xC000, 42);
         files.save(board, 1);
         board.reset();
@@ -715,7 +722,10 @@ namespace
         }
         rejects([&]
                 { files.load(board, 1); });
-        check(board.saveState() == before, "Corrupt file must preserve hardware");
+        std::filesystem::last_write_time(files.pathFor(board, 1), now + std::chrono::hours(1));
+        rejects([&]
+                { files.loadLatest(board); });
+        check(board.saveState() == before, "Corrupt latest slot must preserve hardware without loading an older slot");
         rejects([&]
                 { files.save(board, 0); });
         rejects([&]

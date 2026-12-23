@@ -93,6 +93,68 @@ namespace R2BOY::Test
             std::uint32_t pixel(unsigned x, unsigned y = 0) const { return ppu.framebuffer()[y * 160 + x]; }
         };
 
+        void rasterParity()
+        {
+            for (bool color : {false, true})
+            {
+                const auto run = [color](bool layers)
+                {
+                    Fixture f(color);
+                    f.tile(0, 0x55, 0x33);
+                    f.tile(1, 0xff, 0xaa);
+                    f.tile(2, 0x33, 0xcc);
+                    f.sprite(0, 10, 16, 1, 0x80);
+                    f.sprite(1, 30, 16, 1);
+                    f.memory.write(0x9c00, 2);
+                    f.bus.write(0xff4b, 87);
+                    if (color)
+                    {
+                        for (unsigned i = 0; i < 4; ++i)
+                        {
+                            f.color(false, 0, i, 0x1053 * i);
+                            f.color(true, 0, i, 0x7fff - 0x1137 * i);
+                        }
+                        f.memory.write(0xff4f, 1);
+                        f.memory.write(0x9803, 0x80);
+                        f.memory.write(0xff4f, 0);
+                    }
+                    f.steady(0xf3);
+                    f.ppu.videoFrame(layers);
+                    f.advance(175);
+                    f.bus.write(0xff47, 0x1b);
+                    std::vector<std::uint8_t> partial;
+                    Core::StateArchive writer(partial);
+                    writer(f.ppu);
+                    if (layers)
+                    {
+                        Core::StateArchive reader(static_cast<const std::vector<std::uint8_t> &>(partial));
+                        reader(f.ppu);
+                        reader.finish();
+                        f.ppu.videoFrame(true);
+                    }
+                    f.advance(456 - 175);
+                    f.bus.write(0xff40, 0xf2);
+                    f.advance(456);
+                    f.ppu.setRenderLayers(false, true, true);
+                    f.advance(456);
+                    f.ppu.setRenderLayers(true, false, false);
+                    f.advance(65664 - 456 * 3);
+                    if (layers)
+                    {
+                        const auto *raster = f.ppu.videoFrame(true).raster;
+                        check(raster && !((*raster)[160].object & Common::VideoDot::Resolved),
+                              "PPU must publish new layers after restoring a partial line");
+                    }
+                    const auto &published = f.ppu.framebuffer();
+                    std::vector<std::uint32_t> result(published.begin(), published.end());
+                    const auto cpu = f.ppu.videoFrame(false);
+                    check(std::equal(result.begin(), result.end(), cpu.pixels->begin()), "switching to CPU preserves pixels");
+                    return std::make_pair(std::move(partial), std::move(result));
+                };
+                check(run(false) == run(true), "raster and CPU must match for partial states, sprites, window and palettes");
+            }
+        }
+
         void modesAndBus()
         {
             Fixture f;
@@ -1044,7 +1106,8 @@ namespace R2BOY::Test
             const auto snapshot = board.tileSnapshot();
             check(snapshot.loaded && snapshot.color, "snapshot must identify an active CGB cartridge");
             check(snapshot.banks[0][0] == 0x81 && snapshot.banks[0][0x17FF] == 0x42 &&
-                  snapshot.banks[1][0] == 0x24, "snapshot must inspect both complete tile banks during mode 3");
+                      snapshot.banks[1][0] == 0x24,
+                  "snapshot must inspect both complete tile banks during mode 3");
             check(snapshot.palettes[0][1][1] == 0xFFFF0000 && snapshot.palettes[1][2][2] == 0xFF00FF00,
                   "snapshot must expose actual CGB BG and OBJ palette colors");
             check(board.saveState() == stateBefore, "snapshot must not change emulated state or palette indices");
@@ -1058,7 +1121,7 @@ namespace R2BOY::Test
             dmg.write(0xFF48, 0x1B);
             const auto monochrome = dmg.tileSnapshot();
             check(!monochrome.color && monochrome.palettes[0][0][1] == light &&
-                  monochrome.palettes[1][0][1] == dark,
+                      monochrome.palettes[1][0][1] == dark,
                   "DMG snapshot must decode BGP and OBP independently");
         }
 
@@ -1081,16 +1144,18 @@ namespace R2BOY::Test
                         if (color)
                         {
                             f.color(false, 0, 1, 0x001F); // Vermelho.
-                            f.color(true, 0, 2, 0x03E0); // Verde.
+                            f.color(true, 0, 2, 0x03E0);  // Verde.
                         }
                         f.render(0x93);
                         const auto background = color ? 0xFFFF0000u : light;
                         const auto object = color ? 0xFF00FF00u : dark;
-                        check(f.pixel(0, 0) == (tiles ? background : sprites ? object : white),
+                        check(f.pixel(0, 0) == (tiles ? background : sprites ? object
+                                                                             : white),
                               "hidden tiles must reveal behind-priority sprites; hidden layers must be blank");
                         check(f.pixel(20, 0) == (tiles ? background : white),
                               "tiles visibility must apply outside sprite coverage");
-                        check(f.pixel(8, 0) == (sprites ? object : tiles ? background : white),
+                        check(f.pixel(8, 0) == (sprites ? object : tiles ? background
+                                                                         : white),
                               "sprite visibility must hide foreground objects independently of tiles");
                         check(f.ppu.read(0xFF40) == 0x93, "visual preferences must preserve LCDC");
                         f.ppu.setRenderLayers(true, true, true);
@@ -1241,6 +1306,7 @@ namespace R2BOY::Test
     {
         try
         {
+            rasterParity();
             modesAndBus();
             frameAndInterrupts();
             completeFrameCadence();
