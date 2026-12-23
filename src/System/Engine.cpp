@@ -216,7 +216,7 @@ namespace R2BOY::System
             } });
 
         window.setAutoLoadLastStateCallback([&]()
-        {
+                                            {
             const int slot = states.loadLatest(board);
             if (slot)
             {
@@ -224,8 +224,7 @@ namespace R2BOY::System
                 resetRuntime();
                 std::cout << "Auto-loaded state from slot " << slot << '\n';
             }
-            return slot;
-        });
+            return slot; });
         window.initializeProfiles();
         bool running = true;
         bool renderFailed = false;
@@ -365,9 +364,8 @@ namespace R2BOY::System
             bool presented = false;
             const auto present = [&](const std::function<void()> &start)
             {
-                presented = window.renderFrame(running, board.cartridge().loaded(),
-                                               [this](bool layers) { return board.videoFrame(layers); },
-                                               board.executionMode() == Core::ExecutionMode::DMG, start);
+                presented = window.renderFrame(running, board.cartridge().loaded(), [this](bool layers)
+                                               { return board.videoFrame(layers); }, board.executionMode() == Core::ExecutionMode::DMG, start);
             };
             if (!emulationPaused() && !rewinding && board.cartridge().loaded() && !board.cpu().locked())
                 worker.duringPresentation(advance, present);
