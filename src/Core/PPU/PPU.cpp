@@ -108,6 +108,7 @@ namespace R2BOY::Core::PPU
                 statWriteTicks_ = 0;
                 front_.fill(0xFFFFFFFF);
                 back_.fill(0xFFFFFFFF);
+                layers_.reset();
                 blankFirstFrame_ = enabled();
                 lcdStartup_ = enabled();
                 beginLine();
@@ -442,6 +443,70 @@ namespace R2BOY::Core::PPU
         return 0xFF000000 | (expand(rgb & 31) << 16) | (expand((rgb >> 5) & 31) << 8) | expand((rgb >> 10) & 31);
     }
 
+    const Common::Framebuffer &PPU::framebuffer() const
+    {
+        if (layers_)
+            for (std::size_t i = 0; i < front_.size(); ++i)
+                front_[i] = layers_->front[i].resolve();
+        return front_;
+    }
+
+    void PPU::resolveLayers()
+    {
+        if (!layers_)
+            return;
+        framebuffer();
+        for (std::size_t i = 0; i < back_.size(); ++i)
+            back_[i] = layers_->back[i].resolve();
+    }
+
+    Common::VideoFrame PPU::videoFrame(bool layers)
+    {
+        if (!layers)
+        {
+            resolveLayers();
+            layers_.reset();
+            return {&front_, nullptr};
+        }
+        if (!layers_)
+        {
+            // Ao alternar ou restaurar um estado, preserve até a linha parcial.
+            layers_ = std::make_unique<Layers>();
+            for (std::size_t i = 0; i < front_.size(); ++i)
+            {
+                layers_->front[i] = {front_[i], Common::VideoDot::Resolved};
+                layers_->back[i] = {back_[i], Common::VideoDot::Resolved};
+            }
+        }
+        return {nullptr, &layers_->front};
+    }
+
+    Common::VideoDot PPU::capture(Pixel bg, const ObjectPixel &obj) const
+    {
+        using Dot = Common::VideoDot;
+        const auto sample = [&](bool sprite, unsigned palette, unsigned color) -> unsigned
+        {
+            if (palette > 7 || color > 3)
+                throw std::runtime_error("Invalid PPU palette index.");
+            if (!colorMode_)
+                return ((sprite ? (palette ? obp1_ : obp0_) : bgp_) >> (color * 2)) & 3;
+            const auto &ram = sprite ? objColors_ : bgColors_;
+            const unsigned offset = palette * 8 + color * 2;
+            return ram[offset] | (ram[offset + 1] << 8);
+        };
+        const bool visible = (windowActive_ ? renderWindow_ : renderTiles_) && (colorMode_ || (lcdc_ & 1));
+        unsigned background = colorMode_ ? Dot::Color : 0;
+        if (!colorMode_ || (lcdc_ & 1))
+            background |= Dot::Master;
+        if (visible)
+            background |= Dot::Visible | sample(false, bg.palette, bg.color) |
+                          (bg.color ? Dot::NonZero : 0) | (colorMode_ && bg.priority ? Dot::Priority : 0);
+        unsigned object = 0;
+        if (renderSprites_ && (lcdc_ & 2) && obj.color)
+            object = Dot::Visible | sample(true, obj.palette, obj.color) | (obj.behind ? Dot::Priority : 0);
+        return {background, object};
+    }
+
     std::uint32_t PPU::mix(Pixel background, const ObjectPixel &object) const
     {
         const bool renderBackground = windowActive_ ? renderWindow_ : renderTiles_;
@@ -537,7 +602,12 @@ namespace R2BOY::Core::PPU
         }
         if (line_ >= Height || x_ >= Width)
             throw std::runtime_error("Invalid PPU pixel position.");
-        back_[line_ * Width + x_] = mix(pixel, withExtraSprites(memory, objFIFO_[0]));
+        const auto index = line_ * Width + x_;
+        const auto object = withExtraSprites(memory, objFIFO_[0]);
+        if (layers_)
+            layers_->back[index] = capture(pixel, object);
+        else
+            back_[index] = mix(pixel, object);
         for (unsigned i = 0; i < 7; ++i)
             objFIFO_[i] = objFIFO_[i + 1];
         objFIFO_[7] = ObjectPixel{};
@@ -611,7 +681,12 @@ namespace R2BOY::Core::PPU
                 // A publicação ocorre de uma vez em VBlank; o primeiro frame após
                 // religar o LCD mantém a imagem branca preparada na escrita de LCDC.
                 if (!blankFirstFrame_)
-                    front_ = back_;
+                {
+                    if (layers_)
+                        layers_->front = layers_->back;
+                    else
+                        front_ = back_;
+                }
                 blankFirstFrame_ = false;
                 ++frameNumber_;
             }

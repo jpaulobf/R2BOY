@@ -3,7 +3,8 @@
 #include "Core/StateArchive.h"
 #include <array>
 #include <cstdint>
-#include "Common/Framebuffer.h"
+#include "Common/VideoRaster.h"
+#include <memory>
 #include "Core/Memory/Memory.h"
 #include "Core/IO/Interrupts.h"
 
@@ -97,7 +98,8 @@ namespace R2BOY::Core::PPU
         bool blocksOAM() const { return enabled() && (mode_ == 2 || mode_ == 3); }
 
         // O frame publicado só muda em VBlank ou ao desligar LCD.
-        const Common::Framebuffer &framebuffer() const { return front_; }
+        const Common::Framebuffer &framebuffer() const;
+        Common::VideoFrame videoFrame(bool layers);
 
         // Conta entradas em VBlank desde reset(), inclusive o primeiro frame ocultado.
         std::uint64_t frameNumber() const { return frameNumber_; }
@@ -127,6 +129,10 @@ namespace R2BOY::Core::PPU
         void state(StateArchive &archive)
         {
             const bool expectedColorHardware = colorHardware_, expectedColorMode = colorMode_;
+            if (archive.reading())
+                layers_.reset();
+            else
+                resolveLayers();
             archive(front_, back_, bgColors_, objColors_, bgFIFO_, objFIFO_, sprites_);
             archive(fetchingObject_, lcdc_, stat_, scy_, scx_, lyc_, bgp_);
             archive(obp0_, obp1_, wy_, wx_, bgIndex_, objIndex_, opri_);
@@ -213,7 +219,15 @@ namespace R2BOY::Core::PPU
         std::uint32_t paletteColor(bool object, unsigned palette, unsigned color) const;
 
         // front_ é o frame publicado; back_ recebe os pixels da linha em construção.
-        Common::Framebuffer front_{}, back_{};
+        mutable Common::Framebuffer front_{};
+        Common::Framebuffer back_{};
+        struct Layers
+        {
+            Common::VideoRaster front, back;
+        };
+        std::unique_ptr<Layers> layers_;
+        void resolveLayers();
+        Common::VideoDot capture(Pixel bg, const ObjectPixel &obj) const;
         std::array<std::uint8_t, 64> bgColors_{}, objColors_{};
         std::array<Pixel, 16> bgFIFO_{};
         std::array<ObjectPixel, 8> objFIFO_{};
