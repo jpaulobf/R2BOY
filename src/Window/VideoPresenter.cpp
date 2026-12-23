@@ -1,6 +1,7 @@
 #include "VideoPresenter.h"
 #include "VideoEffects.h"
 #include "NtscShaderPipeline.h"
+#include <imgui.h>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -12,6 +13,22 @@ namespace R2BOY::Window
         constexpr int screenWidth = Common::Constants::ScreenWidth;
         constexpr int screenHeight = Common::Constants::ScreenHeight;
     }
+
+    // O backend ImGui só oferece os filtros linear e nearest. A SDL aplica o filtro
+    // escolhido no momento do desenho, antes de sobrepor os menus.
+    void VideoDraw::render(const ImDrawList *, const ImDrawCmd *command)
+    {
+        auto &draw = *static_cast<VideoDraw *>(command->UserCallbackData);
+        auto *renderer = SDL_GetRendererFromTexture(draw.texture);
+        SDL_Rect clip{};
+        const bool clipped = SDL_RenderClipEnabled(renderer);
+        if ((clipped && !SDL_GetRenderClipRect(renderer, &clip)) || !SDL_SetRenderClipRect(renderer, nullptr))
+            return;
+        const bool rendered = SDL_SetTextureScaleMode(draw.texture, draw.filter) &&
+                              SDL_RenderTexture(renderer, draw.texture, nullptr, &draw.destination);
+        draw.success = SDL_SetRenderClipRect(renderer, clipped ? &clip : nullptr) && rendered;
+    }
+
     VideoPresenter::VideoPresenter() = default;
     VideoPresenter::~VideoPresenter() = default;
 
@@ -19,7 +36,7 @@ namespace R2BOY::Window
     {
         texture_.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                          SDL_TEXTUREACCESS_STREAMING, screenWidth, screenHeight));
-        if (!texture_ || !SDL_SetTextureScaleMode(texture_.get(), SDL_SCALEMODE_NEAREST))
+        if (!texture_)
         {
             std::cerr << "Failed to create display texture: " << SDL_GetError() << '\n';
             return false;

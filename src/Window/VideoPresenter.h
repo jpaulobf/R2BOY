@@ -5,9 +5,21 @@
 #include <memory>
 #include <vector>
 
+struct ImDrawList;
+struct ImDrawCmd;
+
 namespace R2BOY::Window
 {
     class NtscShaderPipeline;
+
+    struct VideoDraw
+    {
+        SDL_Texture *texture;
+        SDL_FRect destination;
+        SDL_ScaleMode filter;
+        bool success;
+        static void render(const ImDrawList *, const ImDrawCmd *command);
+    };
 
     // Possui texturas, buffers e pipeline usados na apresentação do vídeo.
     class VideoPresenter
