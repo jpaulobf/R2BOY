@@ -32,6 +32,27 @@ namespace R2BOY::System
         writeAtomicFile(path, data);
     }
 
+    int StateFile::loadLatest(Core::Board &board) const
+    {
+        int latest = 0;
+        std::filesystem::file_time_type newest{};
+        for (int slot = 1; slot <= 3; ++slot)
+        {
+            const auto path = pathFor(board, slot);
+            if (!std::filesystem::is_regular_file(path))
+                continue;
+            const auto modified = std::filesystem::last_write_time(path);
+            if (!latest || modified > newest)
+            {
+                latest = slot;
+                newest = modified;
+            }
+        }
+        if (latest)
+            load(board, latest);
+        return latest;
+    }
+
     void StateFile::load(Core::Board &board, int slot) const
     {
         const auto path = pathFor(board, slot);
