@@ -155,6 +155,7 @@ namespace R2BOY::Core
 
         // Último frame completo publicado pela PPU, sem dependência da plataforma.
         const Common::Framebuffer &framebuffer() const { return ppu_.framebuffer(); }
+        Common::VideoFrame videoFrame(bool layers) { return ppu_.videoFrame(layers); }
 
         // Contador de entradas em VBlank da PPU; não representa frames apresentados pela janela.
         std::uint64_t frameNumber() const { return ppu_.frameNumber(); }
