@@ -6,9 +6,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
 
 namespace R2BOY::Window
 {
+    inline constexpr std::size_t PaletteCount = 12;
     struct PalettePreset
     {
         const char *name;
@@ -30,16 +32,36 @@ namespace R2BOY::Window
         CRT3D,
         ScaleFX
     };
-    struct DisplaySettings
+    struct RenderBackend
     {
-        FullscreenController resolution;
+        const char *label;
+        const char *driver;
+    };
+    inline constexpr std::array renderBackends{
+        RenderBackend{"Software", "software"}, RenderBackend{"DirectX", "direct3d11"},
+        RenderBackend{"OpenGL", "opengl"}, RenderBackend{"Vulkan", "vulkan"}};
+
+    struct VideoOptions
+    {
         int scale = 4;
+        bool integerScaling = true;
+        SDL_ScaleMode filter = SDL_SCALEMODE_PIXELART;
         bool scanlines = false;
         int scanlinesLevel = 5;
         std::size_t palettePreset = 2;
         DisplayMode mode = DisplayMode::Windowed;
-        bool pending = true;
         ShaderType shader = ShaderType::None;
+    };
+
+    struct DisplaySettings : VideoOptions
+    {
+        FullscreenController resolution;
+        std::string renderer;
+        std::string pendingRenderer;
+        bool rendererFailed = false;
+        std::string cpuRenderer = "software";
+        bool gpuAvailable = false, gpuEnabled = false, gpuFailed = false;
+        bool pending = true;
         int imageWidth = Common::Constants::ScreenWidth * 4;
         int imageHeight = Common::Constants::ScreenHeight * 4;
     };
@@ -47,7 +69,6 @@ namespace R2BOY::Window
     {
         SDL_Window *nativeWindow;
         DisplaySettings &display;
-        bool &bilinearFilter;
         bool &renderTiles, &renderSprites, &renderWindow;
         const Window::RenderLayersCallback &renderLayersCallback;
         bool vsyncEnabled;

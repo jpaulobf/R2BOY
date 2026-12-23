@@ -11,6 +11,31 @@ namespace R2BOY::Window
         {
             if (ImGui::MenuItem("VSync", nullptr, context.vsyncEnabled))
                 context.toggleVSync();
+            if (ImGui::BeginMenu("Render", !context.display.gpuEnabled))
+            {
+                auto &display = context.display;
+                for (const auto &backend : renderBackends)
+                {
+                    bool available = false;
+                    for (int i = 0; i < SDL_GetNumRenderDrivers(); ++i)
+                        if (SDL_strcmp(SDL_GetRenderDriver(i), backend.driver) == 0)
+                            available = true;
+                    if (ImGui::MenuItem(backend.label, nullptr, !display.gpuEnabled && display.renderer == backend.driver, available))
+                        display.pendingRenderer = backend.driver;
+                }
+                if (display.rendererFailed)
+                    ImGui::TextDisabled("Renderer unavailable. Using %s.", display.renderer.c_str());
+                ImGui::EndMenu();
+            }
+            auto &video = context.display;
+            if (ImGui::MenuItem("Render with GPU", nullptr, video.gpuEnabled, video.gpuAvailable))
+                video.pendingRenderer = video.gpuEnabled ? video.cpuRenderer : SDL_GPU_RENDERER;
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Requires Windows and Direct3D 12. Shaders use CPU composition.");
+            if (video.gpuFailed)
+                ImGui::TextDisabled("GPU unavailable. Using CPU.");
+            ImGui::Separator();
+            ImGui::MenuItem("Integer Scaling", nullptr, &context.display.integerScaling);
             ImGui::Separator();
             for (int scale = 1; scale <= 5; ++scale)
             {
@@ -38,7 +63,12 @@ namespace R2BOY::Window
             fullscreenItem("Fullscreen Stretched", DisplayMode::FullscreenStretched);
             fullscreenItem("Fullscreen", DisplayMode::Fullscreen);
             ImGui::Separator();
-            ImGui::MenuItem("Bilinear Filter", nullptr, &context.bilinearFilter);
+            auto &filter = context.display.filter;
+            if (ImGui::MenuItem("Bilinear Filter", nullptr, filter == SDL_SCALEMODE_LINEAR))
+                filter = filter == SDL_SCALEMODE_LINEAR ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR;
+            if (ImGui::MenuItem("Pixel Art", nullptr, filter == SDL_SCALEMODE_PIXELART))
+                filter = filter == SDL_SCALEMODE_PIXELART ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_PIXELART;
+            ImGui::Separator();
             ImGui::MenuItem("Scanlines", nullptr, &context.display.scanlines);
             if (ImGui::BeginMenu("Scanlines Level", context.display.scanlines))
             {
@@ -66,6 +96,7 @@ namespace R2BOY::Window
                         context.display.palettePreset = preset;
                 ImGui::EndMenu();
             }
+            ImGui::Separator();
             if (ImGui::BeginMenu("Shaders"))
             {
                 const std::pair<ShaderType, const char *> presets[] = {
