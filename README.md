@@ -15,12 +15,12 @@ improving.
 - Open Game Boy and Game Boy Color games from `.gb`, `.gbc`, or `.zip` files.
 - Play with a keyboard or gamepad, with turbo buttons and fast-forward.
 - Automatic battery saves and three save state slots.
-- Windowed and fullscreen display, color palettes, scanlines and bilinear filtering.
+- Windowed and fullscreen display, color palettes, scanlines and selectable scaling filters.
 - Experimental GPU shaders on Windows: Gauss Scanlines, HQ2, CRT, CRT 3D and ScaleFX.
 - Optional CPU overclock with an adjustable 1.00x–2.00x multiplier, and unlimited sprites.
 - Complete audio: two pulse channels (with sweep), wave and noise channels,
   stereo mixing, played through the default output device. Master and per-channel
-  volume controls are available in the **Sound** menu.
+  volume controls are available in the **Audio** menu.
 
 ## Getting started
 
@@ -32,6 +32,37 @@ Launch R2BOY, choose **File > Open ROM...** (or press **Ctrl+O**) and select a
 game. If a ZIP contains multiple games, choose one from the list.
 
 The **Display** menu provides window scales, fullscreen modes and visual options.
+**Display > Render** switches between Software, DirectX (Direct3D 11), OpenGL
+and Vulkan without restarting the game. SDL drivers missing from the build are
+disabled. A failed switch keeps the previous renderer. The selection is saved
+in `resources/config.ini`. If the saved driver fails at startup, R2BOY tries
+Software. The `SDL_RENDER_DRIVER` environment variable overrides the saved choice
+at startup.
+
+**Display > Render with GPU** is off by default and requires Windows with
+Direct3D 12. An emulator profile can enable it at startup. The PPU still fetches tiles and sprites at dot timing. A compute
+shader resolves background/window and sprite priority, expands DMG and CGB
+colors, and applies the palette preset and scanlines directly to the SDL GPU
+texture. **Display > Render** is disabled while GPU composition is active.
+Turning it off restores the previous renderer and re-enables the menu.
+The separate **Shaders** effects use
+CPU composition while enabled. Save states remain compatible with CPU mode.
+
+On a Windows machine with Direct3D 12, run `bin\window_input_tests.exe --gpu`
+to exercise the switch and compare GPU pixels with the CPU reference.
+
+The main thread handles input, menus and rendering. After the current image
+and tile data have been copied, a worker emulates the next frame while SDL
+presents the current one. Both threads synchronize before audio, save states
+and the next input update.
+
+**Display > Integer Scaling** is on by default. It centers the largest whole
+multiple of 160 × 144 that fits in the window or fullscreen. Smaller windows
+use fractional scaling to keep the full image visible. Turn the option off
+for a proportional fit at any size. **Fullscreen Stretched** always fills the screen.
+**Display > Pixel Art** is the default SDL filter. Selecting **Bilinear Filter**
+switches off Pixel Art and vice versa. Uncheck the active filter to use nearest
+neighbor scaling. Shaders use their own filtering.
 The **Display > Shaders** effects currently require the Windows Direct3D 11 backend;
 the normal display remains available on Linux and if a shader cannot be loaded.
 Press **Esc** to leave fullscreen.
@@ -55,6 +86,8 @@ Use **Input > Invert BA/YB Buttons** to switch the action-button layout.
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+O | Open a ROM |
+| Ctrl+Shift+E | Save the emulator profile, including in fullscreen |
+| Ctrl+Shift+G | Save the current game profile, including in fullscreen |
 | Ctrl+1 to Ctrl+5 | Set window size to 1X through 5X |
 | F5 | Save state |
 | F6 | Load state |
@@ -63,6 +96,63 @@ Use **Input > Invert BA/YB Buttons** to switch the action-button layout.
 | Tab (hold) | Fast-forward, when enabled in Hacks |
 | Caps Lock (hold) | Rewind, when enabled in Hacks |
 | Esc | Leave fullscreen |
+
+## Profiles
+
+### Emulator profile
+
+Open **Profiles > Emulator Profile** and choose **Save Profile** to replace
+the global snapshot with the current display, renderer, GPU, audio, keyboard,
+button layout and Hacks settings. **Restore Profile** applies the snapshot
+to the current session. It preserves the keyboard and renderer preferences in
+`resources/config.ini` and leaves game progress and save slots alone.
+
+Enable **Auto-Restore Emulator Profile** to apply the snapshot on startup.
+It starts off. **Delete Profile** removes the global snapshot and turns off
+both emulator profile auto-restore and global save-state auto-load. It keeps
+the current settings and per-game choices. **Restore Factory Defaults**
+resets the current settings and keeps the saved profile.
+
+The SDL preferences directory contains `profiles/emulator.ini` and
+`profiles/preferences.ini`. On Windows, look under
+`%APPDATA%\R2BOY\R2BOY\profiles`. Invalid profiles are ignored and reported
+in the console. Saving again replaces a damaged snapshot.
+
+### Game profile
+
+With a ROM loaded, choose **Profiles > Game Profile > Save Game Profile** to
+save the same settings for that game. **Restore Game Profile** applies them
+immediately. **Delete Game Profile** removes only that snapshot and keeps the
+current settings.
+
+**Auto-Restore Game Profile** is independent of the emulator startup option.
+It starts off and can be toggled even without a loaded game. When enabled,
+opening a ROM applies its profile if available. A missing or invalid profile
+leaves the current settings unchanged.
+
+Profiles use `profiles/games/<ROM SHA-256>.ini`. Renaming a ROM or opening
+the same contents inside a ZIP selects the same profile. Different ROMs with
+the same filename have separate profiles.
+
+## Auto-load Last Save-State
+
+Open **File** and look below **Save State Slot**. Both options start off and
+are independent of profile auto-restore.
+
+- **Auto-load Last Save-State (Global)** applies to every ROM.
+- **Auto-load Last Save-State (Current Game)** remembers the loaded ROM's choice.
+  It is unavailable without a ROM or while Global is on. Turning Global off
+  restores each game's choice.
+
+Changes are saved immediately and take effect the next time a ROM opens.
+Per-game choices are stored in `profiles/autoload/<ROM SHA-256>.ini` and
+survive profile deletion.
+
+After applying any automatic game profile, R2BOY loads the most recently
+modified of the three slots and selects it for F5 and F6. Ties use the lowest
+slot number. If no state exists or the newest state is unreadable, invalid or
+incompatible, the game starts normally. Reset does not trigger auto-load.
+Closing the emulator does not create a save state.
 
 ## Saves
 
