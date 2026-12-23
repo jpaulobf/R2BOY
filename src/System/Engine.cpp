@@ -9,6 +9,7 @@
 #include "SaveFile.h"
 #include "StateFile.h"
 #include "FramePacer.h"
+#include "EmulationWorker.h"
 #include "RewindBuffer.h"
 #include <chrono>
 #include <algorithm>
@@ -190,7 +191,8 @@ namespace R2BOY::System
                 const bool restored = saves.load(next);
                 board.loadCartridge(std::move(next));
                 window.setRomFileName(entry ? std::filesystem::u8path(entry->name).filename().u8string()
-                                            : fullPath.filename().u8string());
+                                            : fullPath.filename().u8string(),
+                                      board.cartridge().identity());
 
                 // Só registra sucesso depois da validação e substituição do cartucho.
                 std::cout << "Cartridge '" << Common::escapeTerminal(source) << "' loaded successfully. ROM Hash (CRC32): "
@@ -213,12 +215,25 @@ namespace R2BOY::System
                 throw; // O seletor também apresenta o erro ao usuário.
             } });
 
+        window.setAutoLoadLastStateCallback([&]()
+        {
+            const int slot = states.loadLatest(board);
+            if (slot)
+            {
+                board.setRenderLayers(window.isRenderTilesEnabled(), window.isRenderSpritesEnabled(), window.isRenderWindowEnabled());
+                resetRuntime();
+                std::cout << "Auto-loaded state from slot " << slot << '\n';
+            }
+            return slot;
+        });
+        window.initializeProfiles();
         bool running = true;
         bool renderFailed = false;
         auto nextSave = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         lastExecution = FramePacer::Clock::now();
         framePacer.reset(lastExecution);
 
+        EmulationWorker worker;
         while (running)
         {
             // Processa eventos antes da emulação para aplicar a entrada nesta iteração.
@@ -244,7 +259,7 @@ namespace R2BOY::System
             }
             const bool inputEnabled = window.acceptsGameInput();
             auto inputFrame = board.baseClockCycles() / 70224;
-            const auto buttons = input.update(inputFrame, inputEnabled);
+            const auto controls = input.sample(inputEnabled);
             const bool wantsRewind = rewindEnabled && !rewindFailed && input.isRewindPressed() &&
                                      inputEnabled && board.cartridge().loaded() && !emulationPaused() && !window.isMinimized();
             if (rewinding != wantsRewind)
@@ -260,7 +275,7 @@ namespace R2BOY::System
             }
             // Entrada continua sendo processada, mas não altera JOYP/IF durante a pausa.
             if (!emulationPaused() && !rewinding)
-                board.setButtons(buttons);
+                board.setButtons(controls.buttons(inputFrame));
             syncFastForward();
 
             // Persiste a RAM periodicamente, inclusive durante pausas e com a janela minimizada.
@@ -323,7 +338,7 @@ namespace R2BOY::System
             // Fast-forward suspende a espera SDL e o limitador abaixo.
             // Sem VSync, mantém o avanço por tempo decorrido e a apresentação a ~59,7275 Hz.
             // O orçamento usa o clock base, independente de double speed e overclock.
-            if (!emulationPaused() && !rewinding && board.cartridge().loaded() && !board.cpu().locked())
+            const auto advance = [&]()
             {
                 captureRewind();
                 // Limita a recuperação a 50 ms para uma demora do host não gerar uma rajada longa.
@@ -335,7 +350,7 @@ namespace R2BOY::System
                     if (frame != inputFrame)
                     {
                         inputFrame = frame;
-                        board.setButtons(input.update(frame, inputEnabled));
+                        board.setButtons(controls.buttons(frame));
                     }
                     const auto before = board.baseClockCycles();
                     const auto cpuCycles = board.step();
@@ -345,7 +360,25 @@ namespace R2BOY::System
                     if (rewindEnabled && board.baseClockCycles() / RewindBuffer::FrameCycles != before / RewindBuffer::FrameCycles)
                         captureRewind();
                 }
+            };
+
+            bool presented = false;
+            const auto present = [&](const std::function<void()> &start)
+            {
+                presented = window.renderFrame(running, board.cartridge().loaded(),
+                                               [this](bool layers) { return board.videoFrame(layers); },
+                                               board.executionMode() == Core::ExecutionMode::DMG, start);
+            };
+            if (!emulationPaused() && !rewinding && board.cartridge().loaded() && !board.cpu().locked())
+                worker.duringPresentation(advance, present);
+            else
+                present({});
+            if (!presented)
+            {
+                renderFailed = true;
+                break;
             }
+            // O worker terminou. Áudio, ações dos menus e saves podem acessar a Board.
             if (board.cpu().locked() && !cpuFaultReported)
             {
                 std::cerr << "CPU: Locked by invalid opcode near PC=" << std::hex
@@ -372,14 +405,6 @@ namespace R2BOY::System
             }
             if (!board.cpu().stopped())
                 cpuStopReported = false;
-
-            // A interface continua sendo desenhada mesmo sem ROM ou com a emulação pausada.
-            if (!window.renderFrame(running, board.cartridge().loaded(), board.framebuffer(),
-                                    board.executionMode() == Core::ExecutionMode::DMG))
-            {
-                renderFailed = true;
-                break;
-            }
 
             if (window.takeDisplayTransition())
             {
