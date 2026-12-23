@@ -37,7 +37,19 @@ namespace R2BOY::System
 
         // Combina teclado e controles em GameBoyButtons; desabilitado retorna zero.
         // O turbo pulsa em um de cada quatro frames emulados, independente da renderização.
-        std::uint8_t update(std::uint64_t emulatedFrame, bool enabled = true);
+        struct Snapshot
+        {
+            std::uint8_t held = 0, turbo = 0;
+            std::uint8_t buttons(std::uint64_t frame) const
+            {
+                return frame % 4 == 3 ? held | turbo : held;
+            }
+        };
+        Snapshot sample(bool enabled);
+        std::uint8_t update(std::uint64_t emulatedFrame, bool enabled = true)
+        {
+            return sample(enabled).buttons(emulatedFrame);
+        }
 
         // Esquece teclas pressionadas; os botões físicos dos controles são lidos em update().
         void clear();

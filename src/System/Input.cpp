@@ -139,21 +139,19 @@ namespace R2BOY::System
             clear();
     }
 
-    std::uint8_t Input::update(std::uint64_t emulatedFrame, bool enabled)
+    Input::Snapshot Input::sample(bool enabled)
     {
         if (!enabled)
         {
             clear();
-            return 0;
+            return {};
         }
-        std::uint8_t buttons = 0;
+        Snapshot buttons;
         // O pulso compartilha a fase entre todas as fontes; sobreposições são combinadas
         // por OR, portanto uma associação sem turbo mantém o botão pressionado.
-        const bool pulse = emulatedFrame % 4 == 3;
         const auto apply = [&](const Binding &binding)
         {
-            if (!binding.turbo || pulse)
-                buttons |= binding.button;
+            (binding.turbo ? buttons.turbo : buttons.held) |= binding.button;
         };
         for (const auto key : pressedKeys_)
             apply(keyMap_.at(key));
@@ -167,13 +165,13 @@ namespace R2BOY::System
             const auto x = SDL_GetGamepadAxis(pad.get(), SDL_GAMEPAD_AXIS_LEFTX);
             const auto y = SDL_GetGamepadAxis(pad.get(), SDL_GAMEPAD_AXIS_LEFTY);
             if (x < -deadZone)
-                buttons |= BUTTON_LEFT;
+                buttons.held |= BUTTON_LEFT;
             if (x > deadZone)
-                buttons |= BUTTON_RIGHT;
+                buttons.held |= BUTTON_RIGHT;
             if (y < -deadZone)
-                buttons |= BUTTON_UP;
+                buttons.held |= BUTTON_UP;
             if (y > deadZone)
-                buttons |= BUTTON_DOWN;
+                buttons.held |= BUTTON_DOWN;
         }
         return buttons;
     }
