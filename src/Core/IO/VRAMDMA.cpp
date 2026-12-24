@@ -67,16 +67,15 @@ namespace R2BOY::Core::IO
         bank_ = static_cast<std::uint8_t>(bank & 1);
     }
 
-    void VRAMDMA::observeDisplay(bool hblank, bool runnable, bool doubleSpeed, unsigned bank)
+    void VRAMDMA::observeHBlank(bool hblank, bool runnable, bool doubleSpeed, unsigned bank)
     {
         if (requestDelay_ && --requestDelay_ == 0 && runnable)
             beginBlock(doubleSpeed, bank);
-        if (active_ && hblankMode_ && !busy_ && hblank && !inHblank_ && runnable)
+        if (!busy_ && hblank && !inHblank_ && runnable)
         {
             // HBlank request follows the mode-0 edge by two base dots.
             requestDelay_ = 2;
         }
-        inHblank_ = hblank;
     }
 
     void VRAMDMA::release()
@@ -86,10 +85,8 @@ namespace R2BOY::Core::IO
             active_ = false;
     }
 
-    void VRAMDMA::tick(BUS::BUS &bus)
+    void VRAMDMA::tickBlock(BUS::BUS &bus)
     {
-        if (!busy_)
-            return;
         if (startup_)
         {
             --startup_;

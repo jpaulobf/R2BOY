@@ -17,9 +17,18 @@ namespace R2BOY::Core::IO
         void reset(bool enabled);
         std::uint8_t read(std::uint16_t address) const;
         void write(std::uint16_t address, std::uint8_t value, bool doubleSpeed, unsigned bank, bool hblank);
-        void observeDisplay(bool hblank, bool runnable, bool doubleSpeed, unsigned bank);
+        void observeDisplay(bool hblank, bool runnable, bool doubleSpeed, unsigned bank)
+        {
+            if (active_ && hblankMode_ && !busy_)
+                observeHBlank(hblank, runnable, doubleSpeed, bank);
+            inHblank_ = hblank;
+        }
         // Base-clock dots: 2 dots/byte, independent of KEY1 and CPU overclock.
-        void tick(BUS::BUS &bus);
+        void tick(BUS::BUS &bus)
+        {
+            if (busy_)
+                tickBlock(bus);
+        }
         bool active() const { return active_; }
         bool cpuHeld() const { return busy_; }
         unsigned remaining() const { return remaining_; }
@@ -47,6 +56,8 @@ namespace R2BOY::Core::IO
         }
         bool enabled_ = false, active_ = false;
         bool busy_ = false, hblankMode_ = false, inHblank_ = false;
+        void observeHBlank(bool hblank, bool runnable, bool doubleSpeed, unsigned bank);
+        void tickBlock(BUS::BUS &bus);
         void beginBlock(bool doubleSpeed, unsigned bank);
         void release();
         std::uint16_t source_ = 0, destination_ = 0x8000;
