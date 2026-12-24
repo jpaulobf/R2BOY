@@ -27,7 +27,20 @@ namespace R2BOY::Core::PPU
         void reset(bool colorHardware = false, bool colorMode = false, bool afterBoot = true);
 
         // Avança um dot; dmaActive impede a seleção de sprites durante a varredura de OAM.
-        void tick(const Memory::Memory &memory, IO::Interrupts &interrupts, bool dmaActive = false);
+        void tick(const Memory::Memory &memory, IO::Interrupts &interrupts, bool dmaActive = false)
+        {
+            if (!enabled())
+                return;
+            ++dot_;
+            // Nos intervalos de blanking só avançamos o dot, exceto nas bordas
+            // de linha, no pulso de STAT, no início do LCD e na transição de LY.
+            if (mode_ < 2 && dot_ < 456 && !statWriteTicks_ && !lcdStartup_ && line_ != 153)
+                return;
+            processDot(memory, interrupts, dmaActive);
+        }
+
+        // Quatro dots sem DMA, acessos intermediários ao BUS ou observador.
+        void tickFour(const Memory::Memory &memory, IO::Interrupts &interrupts);
 
         // Consulta registradores LCD/paletas; endereços e recursos indisponíveis retornam 0xFF.
         std::uint8_t read(std::uint16_t address) const;
@@ -45,8 +58,6 @@ namespace R2BOY::Core::PPU
             if (colorHardware_)
                 return 0;
             if (address == 0xFF42 || address == 0xFF43)
-                return 0xFF;
-            if (address >= 0xFF47 && address <= 0xFF49)
                 return 0xFF;
             if (address >= 0xFF47 && address <= 0xFF49)
                 return 0xFF;
@@ -133,7 +144,13 @@ namespace R2BOY::Core::PPU
                 layers_.reset();
             else
                 resolveLayers();
-            archive(front_, back_, bgColors_, objColors_, bgFIFO_, objFIFO_, sprites_);
+            archive(front_, back_, bgColors_, objColors_, bgFIFO_);
+            // O formato dos estados guarda a fila OBJ na ordem de saída.
+            if (archive.reading())
+                objHead_ = 0;
+            for (unsigned i = 0; i < objFIFO_.size(); ++i)
+                archive(objFIFO_[(objHead_ + i) & 7]);
+            archive(sprites_);
             archive(fetchingObject_, lcdc_, stat_, scy_, scx_, lyc_, bgp_);
             archive(obp0_, obp1_, wy_, wx_, bgIndex_, objIndex_, opri_);
             archive(tile_, attributes_, tileY_, low_, high_, objectLow_, objectHigh_);
@@ -201,20 +218,32 @@ namespace R2BOY::Core::PPU
         void beginTransfer();
         // Examina uma entrada a cada dois dots; separa os dez nativos dos extras do hack.
         void scanOAM(const Memory::Memory &memory, bool dmaActive);
+        void processDot(const Memory::Memory &memory, IO::Interrupts &interrupts, bool dmaActive);
         // Avança o pipeline de um dot e entra em HBlank após o último pixel visível.
         void transfer(const Memory::Memory &memory, IO::Interrupts &interrupts);
+        void outputPixel(const Memory::Memory &memory, const Pixel &pixel);
+        bool canTransferFour() const;
+        bool backgroundVisible() const
+        {
+            return (windowActive_ ? renderWindow_ : renderTiles_) && (colorMode_ || (lcdc_ & 1));
+        }
         // Avança a busca de tile/atributos/planos do fundo ou da window na VRAM.
-        void fetchBackground(const Memory::Memory &memory);
+        void fetchBackground(const Memory::Memory &memory, bool bothPhases = false);
         // Enfileira oito pixels do tile somente quando o FIFO está vazio.
-        bool pushBackground();
+        void pushBackground();
         // Inicia a busca de um sprite que alcançou a posição atual, se houver.
         bool startObject();
         // Avança BG até a liberação, busca o sprite em seis dots e mescla ao concluir.
         void fetchObject(const Memory::Memory &memory);
         // Insere pixels não transparentes no FIFO OBJ conforme a prioridade DMG/CGB.
         void mergeObject();
+        void popObject()
+        {
+            objFIFO_[objHead_] = ObjectPixel{};
+            objHead_ = (objHead_ + 1) & 7;
+        }
         // Resolve a prioridade entre fundo e sprite e devolve o pixel 0xAARRGGBB.
-        std::uint32_t mix(Pixel background, const ObjectPixel &object) const;
+        std::uint32_t mix(const Pixel &background, const ObjectPixel &object) const;
         // Converte o índice de cor pela paleta DMG ou pela memória de cores CGB.
         std::uint32_t paletteColor(bool object, unsigned palette, unsigned color) const;
 
@@ -227,10 +256,11 @@ namespace R2BOY::Core::PPU
         };
         std::unique_ptr<Layers> layers_;
         void resolveLayers();
-        Common::VideoDot capture(Pixel bg, const ObjectPixel &obj) const;
+        Common::VideoDot capture(const Pixel &bg, const ObjectPixel &obj) const;
         std::array<std::uint8_t, 64> bgColors_{}, objColors_{};
         std::array<Pixel, 16> bgFIFO_{};
         std::array<ObjectPixel, 8> objFIFO_{};
+        unsigned objHead_ = 0;
         std::array<Sprite, 10> sprites_{};
         std::array<Sprite, 30> extraSprites_{};
         unsigned extraSpriteCount_ = 0;

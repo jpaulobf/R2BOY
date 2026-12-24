@@ -4,6 +4,14 @@
 
 namespace R2BOY::Core::PPU
 {
+    namespace
+    {
+        constexpr std::uint32_t dmgColor(unsigned shade)
+        {
+            return 0xFFFFFFFFu - shade * 0x00555555u;
+        }
+    }
+
     void PPU::reset(bool colorHardware, bool colorMode, bool afterBoot)
     {
         const bool unlimitedSprites = unlimitedSprites_;
@@ -192,13 +200,13 @@ namespace R2BOY::Core::PPU
         if ((dot_ & 1) != 0 || (spriteCount_ == 10 && !unlimitedSprites_) || dmaActive)
             return;
         const auto index = (dot_ / 2) - 1;
-        const auto base = static_cast<std::uint16_t>(0xFE00 + index * 4);
-        const auto y = memory.read(base);
+        const auto base = index * 4;
+        const auto y = memory.readOAM(base);
         const unsigned height = (lcdc_ & 4) ? 16 : 8;
         if (line_ + 16 < y || line_ + 16 >= y + height)
             return;
-        const Sprite sprite{y, memory.read(base + 1), memory.read(base + 2),
-                            memory.read(base + 3), static_cast<std::uint8_t>(index)};
+        const Sprite sprite{y, memory.readOAM(base + 1), memory.readOAM(base + 2),
+                            memory.readOAM(base + 3), static_cast<std::uint8_t>(index)};
         if (spriteCount_ < sprites_.size())
             sprites_[spriteCount_++] = sprite;
         else if (extraSpriteCount_ < extraSprites_.size())
@@ -217,15 +225,14 @@ namespace R2BOY::Core::PPU
         discard_ = 0;
         windowDelay_ = 0;
         windowInsertionBlocked_ = false;
+        objHead_ = 0;
         objFIFO_.fill(ObjectPixel{});
         std::sort(sprites_.begin(), sprites_.begin() + spriteCount_, [](const Sprite &a, const Sprite &b)
                   { return a.x < b.x || (a.x == b.x && a.index < b.index); });
     }
 
-    bool PPU::pushBackground()
+    void PPU::pushBackground()
     {
-        if (bgSize_ != 0)
-            return false;
         // No DMG, o comparador de WX continua ativo com a janela desligada.
         // Um match no push insere cor zero antes do tile (SameBoy #278).
         const unsigned logicalPosition = warmup_ ? (warmup_ <= 8 ? 8 - warmup_ : 0) : x_ + 7;
@@ -235,54 +242,64 @@ namespace R2BOY::Core::PPU
             bgFIFO_[bgHead_] = Pixel{};
             bgSize_ = 1;
             fetchStep_ = 3;
-            return false;
+            return;
         }
+        const auto palette = static_cast<std::uint8_t>(attributes_ & 7);
+        const auto priority = static_cast<std::uint8_t>(attributes_ >> 7);
+        const unsigned flip = (attributes_ & 0x20) ? 7 : 0;
         for (unsigned i = 0; i < 8; ++i)
         {
-            const unsigned bit = (attributes_ & 0x20) ? i : 7 - i;
-            bgFIFO_[(bgHead_ + bgSize_++) & 15] = {
-                static_cast<std::uint8_t>(((low_ >> bit) & 1) | (((high_ >> bit) & 1) << 1)),
-                static_cast<std::uint8_t>(attributes_ & 7), static_cast<std::uint8_t>(attributes_ >> 7)};
+            const unsigned bit = 7 - i;
+            const auto color = static_cast<std::uint8_t>(((low_ >> bit) & 1) | (((high_ >> bit) & 1) << 1));
+            bgFIFO_[(bgHead_ + (i ^ flip)) & 15] = {color, palette, priority};
         }
+        bgSize_ = 8;
         ++fetchX_;
         fetchStep_ = fetchTicks_ = 0;
-        return true;
     }
 
-    void PPU::fetchBackground(const Memory::Memory &memory)
+    inline void PPU::fetchBackground(const Memory::Memory &memory, bool bothPhases)
     {
         // Três leituras de dois dots. Após high, o push aguarda o FIFO vazio.
         if (fetchStep_ == 3)
         {
-            pushBackground();
+            if (bgSize_ == 0)
+                pushBackground();
             return;
         }
-        ++fetchTicks_;
-        if (fetchStep_ == 0 && fetchTicks_ == 1)
+        // Com um par completo, x_ e bgSize_ já descrevem T2. O endereço
+        // usa a posição em T1, quando ainda havia um pixel na fila.
+        if (fetchTicks_ == 0)
         {
-            tileY_ = static_cast<std::uint8_t>(windowActive_ ? windowLine_ : line_ + scy_);
-            // SCX entra inteiro na soma com a posição do feixe; truncar antes
-            // dela perde o carry fino durante uma escrita no meio da linha.
-            // O FIFO ocupado representa o tile anterior à busca adiantada.
-            const int position = warmup_ ? -static_cast<int>(warmup_) : static_cast<int>(x_);
-            const auto tileX = windowActive_ ? fetchX_ : static_cast<unsigned>((scx_ + position + (bgSize_ ? 8 : 0)) / 8);
-            const unsigned map = (lcdc_ & (windowActive_ ? 0x40 : 0x08)) ? 0x9C00 : 0x9800;
-            tileMapAddress_ = static_cast<std::uint16_t>(map + (tileY_ / 8) * 32 + (tileX & 31));
+            if (fetchStep_ == 0)
+            {
+                tileY_ = static_cast<std::uint8_t>(windowActive_ ? windowLine_ : line_ + scy_);
+                // SCX entra inteiro na soma com a posição do feixe; truncar antes
+                // dela perde o carry fino durante uma escrita no meio da linha.
+                // O FIFO ocupado representa o tile anterior à busca adiantada.
+                const int position = warmup_ ? -static_cast<int>(warmup_) : static_cast<int>(x_) - (bothPhases ? 1 : 0);
+                const auto tileX = windowActive_ ? fetchX_ : static_cast<unsigned>((scx_ + position + ((bothPhases || bgSize_) ? 8 : 0)) / 8);
+                const unsigned map = (lcdc_ & (windowActive_ ? 0x40 : 0x08)) ? 0x9C00 : 0x9800;
+                tileMapAddress_ = static_cast<std::uint16_t>(map + (tileY_ / 8) * 32 + (tileX & 31));
+            }
+            else
+            {
+                // Perfil CGB-D ou posterior: Y comum aos planos. DMG relê SCY.
+                const unsigned y = colorHardware_ ? tileY_ : windowActive_ ? windowLine_
+                                                                           : line_ + scy_;
+                unsigned row = y & 7;
+                if (attributes_ & 0x40)
+                    row = 7 - row;
+                const int tileBase = (lcdc_ & 0x10) ? 0x8000 + tile_ * 16
+                                                    : 0x9000 + static_cast<std::int8_t>(tile_) * 16;
+                tileAddress_ = static_cast<std::uint16_t>(tileBase + row * 2);
+            }
+            if (!bothPhases)
+            {
+                fetchTicks_ = 1;
+                return;
+            }
         }
-        else if ((fetchStep_ == 1 || fetchStep_ == 2) && fetchTicks_ == 1)
-        {
-            // Perfil CGB-D ou posterior: Y comum aos planos. DMG relê SCY.
-            const unsigned y = colorHardware_ ? tileY_ : windowActive_ ? windowLine_
-                                                                       : line_ + scy_;
-            unsigned row = y & 7;
-            if (attributes_ & 0x40)
-                row = 7 - row;
-            const int tileBase = (lcdc_ & 0x10) ? 0x8000 + tile_ * 16
-                                                : 0x9000 + static_cast<std::int8_t>(tile_) * 16;
-            tileAddress_ = static_cast<std::uint16_t>(tileBase + row * 2);
-        }
-        if (fetchTicks_ < 2)
-            return;
         fetchTicks_ = 0;
         if (fetchStep_ == 0)
         {
@@ -294,8 +311,12 @@ namespace R2BOY::Core::PPU
         else if (fetchStep_ == 2)
         {
             high_ = memory.readVRAM(tileAddress_ + 1, (attributes_ >> 3) & 1);
-            if (pushBackground())
-                return;
+            // Após o plano alto, aguarde espaço ou insira o tile. Uma inserção
+            // por WX mantém o estágio 3 até o pixel extra sair da fila.
+            fetchStep_ = 3;
+            if (bgSize_ == 0)
+                pushBackground();
+            return;
         }
         ++fetchStep_;
     }
@@ -381,7 +402,7 @@ namespace R2BOY::Core::PPU
                 continue;
             const unsigned bit = (sprite.attributes & 0x20) ? i : 7 - i;
             const auto color = static_cast<std::uint8_t>(((objectLow_ >> bit) & 1) | (((objectHigh_ >> bit) & 1) << 1));
-            auto &pixel = objFIFO_[destination];
+            auto &pixel = objFIFO_[(objHead_ + destination) & 7];
             const bool coordinatePriority = !colorMode_ || opri_;
             const bool wins = coordinatePriority ? sprite.x < pixel.x || (sprite.x == pixel.x && sprite.index < pixel.index)
                                                  : sprite.index < pixel.index;
@@ -393,8 +414,6 @@ namespace R2BOY::Core::PPU
 
     PPU::ObjectPixel PPU::withExtraSprites(const Memory::Memory &memory, ObjectPixel object) const
     {
-        if (!unlimitedSprites_ || !(lcdc_ & 2))
-            return object;
         for (unsigned index = 0; index < extraSpriteCount_; ++index)
         {
             const auto &sprite = extraSprites_[index];
@@ -430,8 +449,7 @@ namespace R2BOY::Core::PPU
         {
             const auto mapping = object ? (palette ? obp1_ : obp0_) : bgp_;
             const unsigned shade = (mapping >> (color * 2)) & 3;
-            const unsigned level = 255 - shade * 85;
-            return 0xFF000000 | (level << 16) | (level << 8) | level;
+            return dmgColor(shade);
         }
         // CGB armazena RGB de cinco bits por canal em dois bytes little-endian.
         // A expansão replica bits para ocupar oito bits, sem simular a resposta do LCD.
@@ -481,7 +499,7 @@ namespace R2BOY::Core::PPU
         return {nullptr, &layers_->front};
     }
 
-    Common::VideoDot PPU::capture(Pixel bg, const ObjectPixel &obj) const
+    Common::VideoDot PPU::capture(const Pixel &bg, const ObjectPixel &obj) const
     {
         using Dot = Common::VideoDot;
         const auto sample = [&](bool sprite, unsigned palette, unsigned color) -> unsigned
@@ -494,7 +512,7 @@ namespace R2BOY::Core::PPU
             const unsigned offset = palette * 8 + color * 2;
             return ram[offset] | (ram[offset + 1] << 8);
         };
-        const bool visible = (windowActive_ ? renderWindow_ : renderTiles_) && (colorMode_ || (lcdc_ & 1));
+        const bool visible = backgroundVisible();
         unsigned background = colorMode_ ? Dot::Color : 0;
         if (!colorMode_ || (lcdc_ & 1))
             background |= Dot::Master;
@@ -507,18 +525,55 @@ namespace R2BOY::Core::PPU
         return {background, object};
     }
 
-    std::uint32_t PPU::mix(Pixel background, const ObjectPixel &object) const
+    std::uint32_t PPU::mix(const Pixel &background, const ObjectPixel &object) const
     {
-        const bool renderBackground = windowActive_ ? renderWindow_ : renderTiles_;
-        if (!renderBackground || (!colorMode_ && !(lcdc_ & 1)))
-            background.color = 0;
-        const bool bgWins = background.color != 0 && (colorMode_ ? (lcdc_ & 1) && (background.priority || object.behind)
-                                                                 : object.behind);
-        if (renderSprites_ && (lcdc_ & 2) && object.color != 0 && !bgWins)
-            return paletteColor(true, object.palette, object.color);
-        if (!renderBackground || (!colorMode_ && !(lcdc_ & 1)))
-            return 0xFFFFFFFF;
-        return paletteColor(false, background.palette, background.color);
+        const bool visible = backgroundVisible();
+        if (object.color && renderSprites_ && (lcdc_ & 2))
+        {
+            const bool bgWins = visible && background.color &&
+                                (colorMode_ ? (lcdc_ & 1) && (background.priority || object.behind) : object.behind);
+            if (!bgWins)
+                return paletteColor(true, object.palette, object.color);
+        }
+        return visible ? paletteColor(false, background.palette, background.color) : 0xFFFFFFFF;
+    }
+
+    inline void PPU::outputPixel(const Memory::Memory &memory, const Pixel &pixel)
+    {
+        const auto index = line_ * Width + x_;
+        auto &object = objFIFO_[objHead_];
+        if (extraSpriteCount_ && unlimitedSprites_ && (lcdc_ & 2) && renderSprites_)
+            object = withExtraSprites(memory, object);
+        if (!colorMode_ && !object.color)
+        {
+            // Fundo DMG sem OBJ: BGP continua sendo amostrado na saída do FIFO.
+            using Dot = Common::VideoDot;
+            const bool visible = backgroundVisible();
+            const unsigned shade = (bgp_ >> (2 * pixel.color)) & 3;
+            if (layers_)
+            {
+                const auto bg = visible ? Dot::Visible | shade | (pixel.color ? Dot::NonZero : 0) : 0;
+                layers_->back[index] = {Dot::Master | bg, 0};
+            }
+            else
+                back_[index] = visible ? dmgColor(shade) : 0xFFFFFFFFu;
+        }
+        else if (layers_)
+            layers_->back[index] = capture(pixel, object);
+        else
+            back_[index] = mix(pixel, object);
+        popObject();
+    }
+
+    bool PPU::canTransferFour() const
+    {
+        if (warmup_ || discard_ || windowDelay_ || objectTicks_ || fetchTicks_ || bgSize_ < 4)
+            return false;
+        if (nextSprite_ < spriteCount_ && sprites_[nextSprite_].x <= x_ + 3 + 8)
+            return false;
+        // Uma janela ativa pode terminar no meio do grupo. Uma janela inativa
+        // pode entrar quando o feixe alcançar WX, inclusive com WX < 7.
+        return !windowActive_ && (!windowTriggered_ || !(lcdc_ & 0x20) || wx_ > x_ + 3 + 7);
     }
 
     void PPU::transfer(const Memory::Memory &memory, IO::Interrupts &interrupts)
@@ -552,7 +607,7 @@ namespace R2BOY::Core::PPU
                 discard_ = wx_ < 7 ? 7 - wx_ : 0;
                 windowDelay_ = 6;
             }
-            if (windowDelay_ == 0 && startObject())
+            if (windowDelay_ == 0 && nextSprite_ < spriteCount_ && startObject())
             {
                 fetchObject(memory);
                 return;
@@ -573,9 +628,7 @@ namespace R2BOY::Core::PPU
                     return;
                 }
                 discard_ = 0;
-                for (unsigned i = 0; i < 7; ++i)
-                    objFIFO_[i] = objFIFO_[i + 1];
-                objFIFO_[7] = ObjectPixel{};
+                popObject();
             }
             --warmup_;
             return;
@@ -591,7 +644,7 @@ namespace R2BOY::Core::PPU
             fetchBackground(memory);
             return;
         }
-        const auto pixel = bgFIFO_[bgHead_];
+        const auto &pixel = bgFIFO_[bgHead_];
         bgHead_ = (bgHead_ + 1) & 15;
         --bgSize_;
         if (discard_ != 0)
@@ -602,15 +655,7 @@ namespace R2BOY::Core::PPU
         }
         if (line_ >= Height || x_ >= Width)
             throw std::runtime_error("Invalid PPU pixel position.");
-        const auto index = line_ * Width + x_;
-        const auto object = withExtraSprites(memory, objFIFO_[0]);
-        if (layers_)
-            layers_->back[index] = capture(pixel, object);
-        else
-            back_[index] = mix(pixel, object);
-        for (unsigned i = 0; i < 7; ++i)
-            objFIFO_[i] = objFIFO_[i + 1];
-        objFIFO_[7] = ObjectPixel{};
+        outputPixel(memory, pixel);
         if (windowActive_)
         {
             windowDrawn_ = true;
@@ -632,14 +677,64 @@ namespace R2BOY::Core::PPU
         fetchBackground(memory);
     }
 
-    void PPU::tick(const Memory::Memory &memory, IO::Interrupts &interrupts, bool dmaActive)
+    void PPU::tickFour(const Memory::Memory &memory, IO::Interrupts &interrupts)
     {
         if (!enabled())
             return;
+
+        // Só agrupe dots dentro de um mesmo modo. Nas bordas de linha, em
+        // pulsos de STAT e na partida do LCD, mantenha a sequência individual.
+        if (dot_ + 4 < 456 && !statWriteTicks_ && !lcdStartup_)
+        {
+            if (mode_ < 2 && line_ != 153)
+            {
+                dot_ += 4;
+                return;
+            }
+            if (mode_ == 2 && !(dot_ & 1) && dot_ + 4 < 80)
+            {
+                dot_ += 2;
+                scanOAM(memory, false);
+                dot_ += 2;
+                scanOAM(memory, false);
+                return;
+            }
+            if (mode_ == 3 && x_ + 4 < Width)
+            {
+                if (canTransferFour())
+                {
+                    dot_ += 4;
+                    for (unsigned pair = 0; pair < 2; ++pair)
+                    {
+                        outputPixel(memory, bgFIFO_[bgHead_]);
+                        ++x_;
+                        outputPixel(memory, bgFIFO_[(bgHead_ + 1) & 15]);
+                        ++x_;
+                        bgHead_ = (bgHead_ + 2) & 15;
+                        bgSize_ -= 2;
+                        fetchBackground(memory, true);
+                    }
+                }
+                else
+                {
+                    for (unsigned i = 0; i < 4; ++i)
+                    {
+                        ++dot_;
+                        transfer(memory, interrupts);
+                    }
+                }
+                return;
+            }
+        }
+        for (unsigned i = 0; i < 4; ++i)
+            tick(memory, interrupts);
+    }
+
+    void PPU::processDot(const Memory::Memory &memory, IO::Interrupts &interrupts, bool dmaActive)
+    {
         const bool statWritePending = statWriteTicks_ != 0;
         if (statWritePending)
             --statWriteTicks_;
-        ++dot_;
         if (lcdStartup_ && dot_ == 80)
         {
             mode_ = 3;
