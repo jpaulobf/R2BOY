@@ -93,6 +93,75 @@ namespace R2BOY::Test
             std::uint32_t pixel(unsigned x, unsigned y = 0) const { return ppu.framebuffer()[y * 160 + x]; }
         };
 
+        void fourDotParity()
+        {
+            for (unsigned profile = 0; profile < 3; ++profile)
+                for (bool layers : {false, true})
+                {
+                    const bool color = profile == 2;
+                    Fixture single(color), grouped(color);
+                    for (auto *f : {&single, &grouped})
+                    {
+                        if (profile == 1)
+                            f->ppu.reset(true, false, false); // CGB em compatibilidade DMG.
+                        f->bus.write(0xFF47, 0xE4);
+                        f->bus.write(0xFF48, 0xE4);
+                        f->tile(0, 0x55, 0x33);
+                        f->tile(1, 0x71, 0xC5);
+                        if (color)
+                        {
+                            for (unsigned i = 0; i < 4; ++i)
+                            {
+                                f->color(false, 0, i, 0x1053 * i);
+                                f->color(true, 0, i, 0x7FFF - 0x1137 * i);
+                            }
+                            f->memory.write(0xFF4F, 1);
+                            f->memory.write(0x9801, 0xA0);
+                            f->memory.write(0xFF4F, 0);
+                        }
+                        for (unsigned i = 0; i < 12; ++i)
+                            f->sprite(i, 11 + i * 13, 16, 1, i & 1 ? 0x80 : 0);
+                        f->bus.write(0xFF40, 0xF3);
+                        f->ppu.videoFrame(layers);
+                        f->advance(profile); // Grupos com fases distintas em relação à linha.
+                    }
+                    for (unsigned t = 0; t < 2 * 70224; t += 4)
+                    {
+                        if (t % 456 == 0)
+                        {
+                            const unsigned line = t / 456;
+                            for (auto *f : {&single, &grouped})
+                            {
+                                f->bus.write(0xFF43, line & 7);
+                                f->bus.write(0xFF4B, line % 168);
+                                f->bus.write(0xFF40, line & 8 ? 0xD3 : 0xF3);
+                                f->interrupts.writeIF(0);
+                            }
+                        }
+                        if (t % 456 == 132)
+                            for (auto *f : {&single, &grouped})
+                            {
+                                f->bus.write(0xFF47, (t / 456) & 1 ? 0x1B : 0xE4);
+                                f->bus.write(0xFF41, 0x78);
+                            }
+                        single.advance(4);
+                        grouped.ppu.tickFour(grouped.memory, grouped.interrupts);
+                        const auto a = single.ppu.timing(), b = grouped.ppu.timing();
+                        check(a.line == b.line && a.ly == b.ly && a.dot == b.dot && a.mode == b.mode && a.x == b.x &&
+                                  a.fetchStage == b.fetchStage && a.fetchPhase == b.fetchPhase && a.fifoSize == b.fifoSize &&
+                                  a.mapAddress == b.mapAddress && a.tileAddress == b.tileAddress && a.statLine == b.statLine &&
+                                  a.objectTicks == b.objectTicks && a.windowDelay == b.windowDelay &&
+                                  single.interrupts.readIF() == grouped.interrupts.readIF(),
+                              "grouping dots changed PPU timing or interrupt delivery");
+                    }
+                    std::vector<std::uint8_t> expected, actual;
+                    Core::StateArchive reference(expected), result(actual);
+                    reference(single.ppu);
+                    result(grouped.ppu);
+                    check(expected == actual, "grouping dots changed pixels or PPU state");
+                }
+        }
+
         void rasterParity()
         {
             for (bool color : {false, true})
@@ -626,6 +695,24 @@ namespace R2BOY::Test
             }
         }
 
+        void disabledWindowAtBackgroundRestart()
+        {
+            Fixture f;
+            f.tile(0, 0xFF, 0);
+            f.bus.write(0xFF4B, 7);
+            f.steady(0xF1);
+            f.advance(101); // Desliga a janela após três pixels do primeiro tile.
+            f.bus.write(0xFF40, 0xD1);
+            f.bus.write(0xFF4B, 15); // WX coincide com o retorno ao fundo em x=8.
+            f.advance(10);
+            const auto timing = f.ppu.timing();
+            check(timing.x == 8 && timing.fetchStage == 3 && timing.fifoSize == 1,
+                  "WX insertion must leave the background tile waiting to be pushed");
+            f.advance(65664 - 111);
+            check(f.pixel(8) == white && f.pixel(9) == light && f.pixel(159) == light,
+                  "background fetch must resume after inserting one pixel at window exit");
+        }
+
         void fetchRegisterSampling()
         {
             for (unsigned change = 0; change < 3; ++change)
@@ -799,6 +886,33 @@ namespace R2BOY::Test
             reader(restored.ppu, restored.memory, restored.interrupts, restored.dma);
             reader.finish();
             check(finish(restored) == future, "loading between address and data phases must reproduce the fetch exactly");
+        }
+
+        void objectQueueState()
+        {
+            Fixture f;
+            f.tile(1, 0xF5, 0x03);
+            f.sprite(0, 11, 16, 1);
+            f.steady(0x93);
+            f.advance(80);
+            while (f.ppu.dot() < 252 && f.ppu.timing().x < 6)
+                f.advance(1);
+            check(f.ppu.timing().x == 6, "sprite must be partially consumed");
+            const auto remaining = 65664 - f.ppu.dot();
+            std::vector<std::uint8_t> snapshot;
+            Core::StateArchive writer(snapshot);
+            writer(f.ppu, f.memory, f.interrupts, f.dma);
+            Fixture restored;
+            Core::StateArchive reader(static_cast<const std::vector<std::uint8_t> &>(snapshot));
+            reader(restored.ppu, restored.memory, restored.interrupts, restored.dma);
+            reader.finish();
+            f.advance(remaining);
+            restored.advance(remaining);
+            check(f.pixel(6) == light && f.pixel(7) == white && f.pixel(8) == light &&
+                      f.pixel(9) == dark && f.pixel(10) == black && f.pixel(11) == white,
+                  "OBJ pixels must retain their order across FIFO wraparound");
+            check(f.ppu.framebuffer() == restored.ppu.framebuffer(),
+                  "loading a partially consumed sprite must preserve all remaining pixels");
         }
 
         void spritesAndPriority()
@@ -1306,6 +1420,7 @@ namespace R2BOY::Test
     {
         try
         {
+            fourDotParity();
             rasterParity();
             modesAndBus();
             frameAndInterrupts();
@@ -1317,11 +1432,13 @@ namespace R2BOY::Test
             backgroundAndScroll();
             windowAndRaster();
             windowDisableAndRestart();
+            disabledWindowAtBackgroundRestart();
             fetchRegisterSampling();
             scrollCarryAndDisabledWindow();
             liveFineScrollStartup();
             sharedFetcherAlignment();
             fetchAddressAndState();
+            objectQueueState();
             spritesAndPriority();
             objectFetchSampling();
             objectSelectionAndMasking();

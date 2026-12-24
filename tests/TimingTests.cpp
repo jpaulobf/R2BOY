@@ -308,6 +308,54 @@ namespace R2BOY::Test
             check(board.clockCycles() == 0 && board.cpu().cycles() == 0, "reset clears both clock counters");
         }
 
+        void machineCycleParity()
+        {
+            // O observador força a execução T-cycle a T-cycle como referência.
+            for (unsigned profile = 0; profile < 3; ++profile)
+            {
+                std::vector<std::uint8_t> image(32768);
+                image[0x100] = 0x76; // HALT com interrupções desabilitadas.
+                image[0x143] = profile == 2 ? 0x80 : 0;
+                const auto model = profile == 0 ? Core::Model::DMG : Core::Model::CGB;
+                Core::Board normal(model), observed(model);
+                observed.setTickObserver([](const Core::Board::Timing &) {});
+                for (auto *board : {&normal, &observed})
+                {
+                    board->loadCartridge(image, "divider parity");
+                    board->write(0xFFFF, 0);
+                    board->step();
+                    board->write(0xFF04, 0);
+                    board->write(0xFF05, 0xFF);
+                    board->write(0xFF06, 0xFA);
+                    board->write(0xFF07, 5);
+                    board->write(0xFF01, 'G');
+                    board->write(0xFF02, profile == 2 ? 0x83 : 0x81);
+                    board->write(0xFF11, 0xBF);
+                    board->write(0xFF12, 0xF0);
+                    board->write(0xFF14, 0xC0);
+                    // Deixa o divisor desalinhado em relação aos M-cycles.
+                    board->setCPUOverclockPercent(200);
+                    board->setCPUOverclock(true);
+                    board->step();
+                    board->setCPUOverclock(false);
+                }
+                for (unsigned i = 0; i < 18000; ++i)
+                {
+                    if (i == 1200) // Reinicia DIV com o bit do sequenciador alto.
+                    {
+                        normal.write(0xFF04, 0);
+                        observed.write(0xFF04, 0);
+                    }
+                    normal.step();
+                    observed.step();
+                    for (const auto reg : {0xFF01, 0xFF02, 0xFF04, 0xFF05, 0xFF0F, 0xFF26})
+                        check(normal.read(reg) == observed.read(reg), "divider, timer, IRQ, serial or APU timing changed");
+                }
+                check(normal.takeAudioSamples() == observed.takeAudioSamples(), "APU samples must match per-tick execution");
+                check(normal.saveState() == observed.saveState(), "machine-cycle and per-tick states must match");
+            }
+        }
+
         void boardTickObservation()
         {
             for (unsigned profile = 0; profile < 4; ++profile)
@@ -410,6 +458,7 @@ namespace R2BOY::Test
             interruptsAndIdle();
             interruptDispatchEdges();
             serialInterleaving();
+            machineCycleParity();
             boardTickObservation();
             std::cout << "M-cycle ordering and peripheral-interleaving tests passed.\n";
             return 0;
