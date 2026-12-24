@@ -12,8 +12,7 @@ namespace R2BOY::Core::IO
 
     bool Timer::signal() const
     {
-        constexpr unsigned bits[] = {9, 3, 5, 7};
-        return (tac_ & 4) != 0 && (divider_ & (1 << bits[tac_ & 3])) != 0;
+        return (tac_ & 4) != 0 && (divider_ & (period() / 2)) != 0;
     }
 
     void Timer::increment()
@@ -26,7 +25,7 @@ namespace R2BOY::Core::IO
             reloadDelay_ = 4;
     }
 
-    void Timer::tick(Interrupts &interrupts)
+    void Timer::tickReload(Interrupts &interrupts)
     {
         if (reloadWindow_ != 0)
             --reloadWindow_;
@@ -37,11 +36,6 @@ namespace R2BOY::Core::IO
             interrupts.request(2);
             reloadWindow_ = 4;
         }
-
-        const bool previous = signal();
-        ++divider_;
-        if (previous && !signal())
-            increment();
     }
 
     std::uint8_t Timer::read(std::uint16_t address) const

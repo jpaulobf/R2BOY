@@ -20,7 +20,25 @@ namespace R2BOY::Core::IO
         void reset(bool cgbHardware = false, std::uint16_t divider = 0);
 
         // Um único T-cycle. A Board suspende estas chamadas durante STOP.
-        void tick(Interrupts &interrupts);
+        void tick(Interrupts &interrupts)
+        {
+            if (reloadDelay_ || reloadWindow_)
+                tickReload(interrupts);
+            ++divider_;
+            // O menor período de TIMA é 16 T-cycles. A borda de descida
+            // ocorre quando o bit selecionado e todos os inferiores zeram.
+            if ((divider_ & 15) == 0 && (tac_ & 4) && (divider_ & (period() - 1)) == 0)
+                increment();
+        }
+
+        // Avança um M-cycle apenas se nenhum evento de TIMA puder ocorrer.
+        bool tryAdvanceDivider()
+        {
+            if (reloadDelay_ || reloadWindow_ || ((tac_ & 4) && (divider_ & 15) >= 12))
+                return false;
+            divider_ += 4;
+            return true;
+        }
 
         // Registradores FF04–FF07. Endereços externos retornam 0xFF/ignoram escritas.
         std::uint8_t read(std::uint16_t address) const;
@@ -41,6 +59,12 @@ namespace R2BOY::Core::IO
             if (archive.reading() && (cgbHardware_ != expectedHardware || tac_ > 7 ||
                                       reloadDelay_ > 4 || reloadWindow_ > 4 || (reloadDelay_ && reloadWindow_)))
                 throw std::runtime_error("Invalid timer save state.");
+        }
+        void tickReload(Interrupts &interrupts);
+        unsigned period() const
+        {
+            constexpr unsigned periods[] = {1024, 16, 64, 256};
+            return periods[tac_ & 3];
         }
         // Nível do bit do divisor selecionado por TAC, condicionado à habilitação.
         bool signal() const;
