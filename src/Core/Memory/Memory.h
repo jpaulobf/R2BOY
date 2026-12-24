@@ -27,8 +27,19 @@ namespace R2BOY::Core::Memory
         // Grava nas mesmas faixas de read(); os bloqueios de acesso são responsabilidade do BUS.
         void write(std::uint16_t address, std::uint8_t value);
 
+        // Porta de OAM usada na seleção dos 40 sprites do modo 2.
+        std::uint8_t readOAM(unsigned offset) const { return offset < oam_.size() ? oam_[offset] : 0xFF; }
+
         // Porta interna da PPU: banco explícito, independente de VBK e dos bloqueios da CPU.
-        std::uint8_t readVRAM(std::uint16_t address, unsigned bank) const;
+        std::uint8_t readVRAM(std::uint16_t address, unsigned bank) const
+        {
+            if (address < 0x8000 || address >= 0xA000 || bank > 1)
+                return 0xFF;
+            return vram_[bank * 0x2000 + address - 0x8000];
+        }
+
+        // Banco efetivo da VRAM, inclusive quando VBK não está mapeado.
+        unsigned vramBank() const { return vramBank_; }
 
         // Porta interna do DMA CGB, independente dos bloqueios de acesso da CPU.
         void writeVRAM(std::uint16_t address, std::uint8_t value, unsigned bank);
