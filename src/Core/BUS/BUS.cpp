@@ -61,7 +61,7 @@ namespace R2BOY::Core::BUS
         if (address >= 0xFF51 && address <= 0xFF55)
         {
             if (vramDMA_)
-                vramDMA_->write(address, value, speedSwitch_.doubleSpeed(), memory_.read(0xFF4F) & 1, ppu_.vramDMAHBlank());
+                vramDMA_->write(address, value, speedSwitch_.doubleSpeed(), memory_.vramBank(), ppu_.vramDMAHBlank());
             return;
         }
         // FF46 aceita reinícios mesmo com o barramento da CPU bloqueado.

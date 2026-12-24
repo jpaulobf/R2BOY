@@ -168,67 +168,96 @@ namespace R2BOY::Core
         // acessar a pilha ainda bloqueada. Preserva também a pausa nativa de KEY1.
         // Decide por M-cycle inteiro para manter a fase dos relógios consistente.
         const bool overclockActive = cpuOverclockEnabled_ && !dma_.inProgress() && !vramDMA_.active() && !speedSwitch_.switching();
-        for (unsigned t = 0; t < 4; ++t)
+        const auto observeDisplay = [&]()
         {
-            ++clockCycles_;
-            // Overclock adiciona ciclos de CPU entre os ticks do hardware nativo.
-            // Cada par de T-cycles entrega um ou dois ticks nativos. Distribui os
-            // pares fracionários pelo contador já salvo, sem fase adicional.
-            // T2/T4 sempre avançam o hardware, preservando as bordas do BUS.
-            bool skipTick = false;
-            if (overclockActive && (t & 1) == 0)
+            vramDMA_.observeDisplay(ppu_.vramDMAHBlank(), !cpu_.halted() && !cpu_.stopped(),
+                                    doubleSpeed(), memory_.vramBank());
+        };
+
+        // Sem DMA, eventos de TIMA/APU ou acessos intermediários, DIV pode
+        // avançar de uma vez. Compare com a fase anterior para capturar também
+        // uma borda pendente por escrita em DIV.
+        const auto divider = timer_.systemCounter();
+        const bool nextBit = ((divider + 4) >> APU::APU::frameSequencerBit(false)) & 1;
+        if (!overclockActive && !doubleSpeed() && !speedSwitch_.switching() &&
+            !videoRead && !earlyMask && !tickObserver_ && !dma_.inProgress() && !vramDMA_.active() &&
+            nextBit == sequencerBitHigh_ && timer_.tryAdvanceDivider())
+        {
+            clockCycles_ += 4;
+            // O menor semiperíodo serial é de quatro T-cycles. A CPU só vê
+            // o resultado no fim do M-cycle, depois dos quatro dots de vídeo.
+            serial_.clock(divider, timer_.systemCounter(), interrupts_);
+            baseClockCycles_ += 4;
+            ppu_.tickFour(memory_, interrupts_);
+            for (unsigned t = 0; t < 4; ++t)
+                apu_.tick();
+            // Sem transferência ativa, só a fase final de HBlank é observável.
+            observeDisplay();
+        }
+        else
+        {
+            for (unsigned t = 0; t < 4; ++t)
             {
-                const auto pair = ((clockCycles_ - 1) / 2) % cpuOverclockPercent_;
-                skipTick = (pair + 1) * 200 / cpuOverclockPercent_ -
-                               pair * 200 / cpuOverclockPercent_ ==
-                           1;
-            }
-            if (skipTick)
-            {
+                ++clockCycles_;
+                // Overclock adiciona ciclos de CPU entre os ticks do hardware nativo.
+                // Cada par de T-cycles entrega um ou dois ticks nativos. Distribui os
+                // pares fracionários pelo contador já salvo, sem fase adicional.
+                // T2/T4 sempre avançam o hardware, preservando as bordas do BUS.
+                bool skipTick = false;
+                if (overclockActive && (t & 1) == 0)
+                {
+                    const auto pair = ((clockCycles_ - 1) / 2) % cpuOverclockPercent_;
+                    skipTick = (pair + 1) * 200 / cpuOverclockPercent_ -
+                                   pair * 200 / cpuOverclockPercent_ ==
+                               1;
+                }
+                if (skipTick)
+                {
+                    latchPalette(t);
+                    if (tickObserver_)
+                        tickObserver_(timing());
+                    continue;
+                }
+                // DIV/TIMA ficam parados durante a estabilização após STOP.
+                if (!speedSwitch_.switching())
+                {
+                    const auto previousCounter = timer_.systemCounter();
+                    timer_.tick(interrupts_);
+                    serial_.clock(previousCounter, timer_.systemCounter(), interrupts_);
+                }
+                // O frame sequencer da APU avança na borda de descida de um bit de DIV, o que
+                // inclui o reinício do contador por escrita em DIV e a troca de velocidade.
+                const bool sequencerBit = ((timer_.systemCounter() >> APU::APU::frameSequencerBit(doubleSpeed())) & 1) != 0;
+                if (sequencerBitHigh_ && !sequencerBit)
+                    apu_.clockFrameSequencer();
+                sequencerBitHigh_ = sequencerBit;
+                // A PPU observa no mesmo T-cycle a cópia e o estado ativo atualizados pelo DMA.
+                if (dma_.inProgress())
+                    dma_.tick(bus_);
+                if (t == 3 && videoRead)
+                    sampleRead();
+                if (t == 1 && earlyMask && !paletteWrite)
+                {
+                    // Endereços de tile já observam o dado dirigido em T2. Campos
+                    // de controle que não pertencem à máscara mantêm o valor antigo.
+                    const auto visible = earlyMask == 0xFF ? value : static_cast<std::uint8_t>((bus_.read(address) & ~earlyMask) | (value & earlyMask));
+                    bus_.write(address, visible);
+                }
+                if (speedSwitch_.doubleSpeed())
+                    baseClockPhase_ = !baseClockPhase_;
+                if (!baseClockPhase_)
+                {
+                    ++baseClockCycles_;
+                    vramDMA_.tick(bus_);
+                    ppu_.tick(memory_, interrupts_, dma_.active());
+                    observeDisplay();
+                    apu_.tick();
+                }
+                speedSwitch_.tick();
                 latchPalette(t);
                 if (tickObserver_)
                     tickObserver_(timing());
-                continue;
             }
-            // DIV/TIMA ficam parados durante a estabilização após STOP.
-            if (!speedSwitch_.switching())
-            {
-                const auto previousCounter = timer_.systemCounter();
-                timer_.tick(interrupts_);
-                serial_.clock(previousCounter, timer_.systemCounter(), interrupts_);
-            }
-            // O frame sequencer da APU avança na borda de descida de um bit de DIV, o que
-            // inclui o reinício do contador por escrita em DIV e a troca de velocidade.
-            const bool sequencerBit = ((timer_.systemCounter() >> APU::APU::frameSequencerBit(speedSwitch_.doubleSpeed())) & 1) != 0;
-            if (sequencerBitHigh_ && !sequencerBit)
-                apu_.clockFrameSequencer();
-            sequencerBitHigh_ = sequencerBit;
-            // A PPU observa no mesmo T-cycle a cópia e o estado ativo atualizados pelo DMA.
-            dma_.tick(bus_);
-            if (t == 3 && videoRead)
-                sampleRead();
-            if (t == 1 && earlyMask && !paletteWrite)
-            {
-                // Endereços de tile já observam o dado dirigido em T2. Campos
-                // de controle que não pertencem à máscara mantêm o valor antigo.
-                const auto visible = earlyMask == 0xFF ? value : static_cast<std::uint8_t>((bus_.read(address) & ~earlyMask) | (value & earlyMask));
-                bus_.write(address, visible);
-            }
-            if (speedSwitch_.doubleSpeed())
-                baseClockPhase_ = !baseClockPhase_;
-            if (!baseClockPhase_)
-            {
-                ++baseClockCycles_;
-                vramDMA_.tick(bus_);
-                ppu_.tick(memory_, interrupts_, dma_.active());
-                vramDMA_.observeDisplay(ppu_.vramDMAHBlank(), !cpu_.halted() && !cpu_.stopped(),
-                                        doubleSpeed(), memory_.read(0xFF4F) & 1);
-                apu_.tick();
-            }
-            speedSwitch_.tick();
-            latchPalette(t);
-            if (tickObserver_)
-                tickObserver_(timing());
         }
         if (type == Type::Read && !videoRead)
             sampleRead();

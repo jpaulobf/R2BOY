@@ -34,7 +34,12 @@ namespace R2BOY::Core::IO
         
         // Observa o contador de sistema, avançado ou zerado por DIV/STOP.
         // Duas bordas do divisor geram um deslocamento; oito bits pedem IRQ.
-        void clock(std::uint16_t previous, std::uint16_t current, Interrupts &interrupts);
+        void clock(std::uint16_t previous, std::uint16_t current, Interrupts &interrupts)
+        {
+            const unsigned mask = cgbMode_ && (control_ & 2) != 0 ? 4 : 128;
+            if ((previous & ~current & mask) != 0)
+                edge(interrupts);
+        }
         
         // Entrega os bytes transmitidos e esvazia o buffer de diagnóstico.
         std::string takeOutput();

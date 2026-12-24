@@ -26,13 +26,6 @@ namespace R2BOY::Core::IO
         bits_ = 0;
     }
 
-    void Serial::clock(std::uint16_t previous, std::uint16_t current, Interrupts &interrupts)
-    {
-        const unsigned mask = cgbMode_ && (control_ & 2) != 0 ? 4 : 128;
-        if ((previous & ~current & mask) != 0)
-            edge(interrupts);
-    }
-
     void Serial::edge(Interrupts &interrupts)
     {
         masterClock_ = !masterClock_;
