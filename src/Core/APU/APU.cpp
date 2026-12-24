@@ -23,7 +23,7 @@ namespace R2BOY::Core::APU
         const auto outputChannels = outputChannels_;
         const auto outputVolumes = outputVolumes_;
         *this = APU(nullptr);
-        sampleRate_ = rate;
+        setSampleRate(rate);
         outputChannels_ = outputChannels;
         outputVolumes_ = outputVolumes;
         cgb_ = cgb;
@@ -34,6 +34,10 @@ namespace R2BOY::Core::APU
     void APU::powerOff()
     {
         // O DMG preserva length counters; ambos os modelos preservam Wave RAM.
+        // NR52 desliga os canais, mas o relógio de saída continua correndo.
+        const auto phase = sampleAccumulator_;
+        const auto ticks = sampleTicks_;
+        const auto sums = channelSum_;
         const auto rate = sampleRate_;
         const auto cgb = cgb_;
         const auto outputChannels = outputChannels_;
@@ -45,7 +49,10 @@ namespace R2BOY::Core::APU
         auto samples = std::move(samples_);
         auto left = capacitorLeft_, right = capacitorRight_;
         *this = APU(nullptr);
-        sampleRate_ = rate;
+        setSampleRate(rate);
+        sampleAccumulator_ = phase;
+        sampleTicks_ = ticks;
+        channelSum_ = sums;
         cgb_ = cgb;
         outputChannels_ = outputChannels;
         outputVolumes_ = outputVolumes;
@@ -158,6 +165,7 @@ namespace R2BOY::Core::APU
         if (address < 0xFF10 || address > 0xFF25)
             return;
 
+        levelsDirty_ = true;
         auto &c = channels_;
         const auto dac = [&](unsigned i)
         {
@@ -378,6 +386,7 @@ namespace R2BOY::Core::APU
     {
         if (!powered_)
             return;
+        levelsDirty_ = true;
         // Passos: 0,2,4,6 length; 2,6 sweep; 7 envelope.
         if (!(frameStep_ & 1))
             for (unsigned i = 0; i < 4; ++i)
@@ -393,59 +402,76 @@ namespace R2BOY::Core::APU
         frameStep_ = (frameStep_ + 1) & 7;
     }
 
+    void APU::updateLevel(unsigned i)
+    {
+        auto &c = channels_[i];
+        std::uint8_t out = 0;
+        if (c.enabled)
+        {
+            if (i < 2)
+                out = !dutyFirstSample_[i] && ((dutyPatterns[duty_[i]] >> dutyPosition_[i]) & 1) ? c.volume : 0;
+            else if (i == 2)
+                out = waveLevel_ ? waveSample_ >> (waveLevel_ - 1) : 0;
+            else
+                out = (lfsr_ & 1) ? 0 : c.volume;
+        }
+        c.output = out;
+        dacLevels_[i] = c.dac ? 1.0f - 2.0f * out / 15.0f : 0.0f;
+    }
+
+    inline void APU::tickChannel(unsigned i)
+    {
+        auto &c = channels_[i];
+        if (i < 2 && !dutyStarted_[i])
+            return;
+        if (c.timer > 1)
+        {
+            --c.timer;
+            return;
+        }
+        c.timer = period(i);
+        if (i == 3 && (noiseRegister_ >> 4) >= 14)
+            return; // Com shift 14/15 o LFSR não recebe clock.
+        if (i < 2)
+        {
+            dutyPosition_[i] = (dutyPosition_[i] + 1) & 7;
+            dutyFirstSample_[i] = false;
+        }
+        else if (i == 2)
+        {
+            wavePosition_ = (wavePosition_ + 1) & 31;
+            const auto byte = waveRam_[wavePosition_ >> 1];
+            waveSample_ = (wavePosition_ & 1) ? (byte & 0x0F) : (byte >> 4);
+        }
+        else
+        {
+            const auto bit = static_cast<std::uint16_t>((lfsr_ ^ (lfsr_ >> 1)) & 1);
+            lfsr_ = static_cast<std::uint16_t>((lfsr_ >> 1) | (bit << 14));
+            if (noiseRegister_ & 8)
+                lfsr_ = static_cast<std::uint16_t>((lfsr_ & ~0x40) | (bit << 6));
+        }
+        if (c.enabled)
+            updateLevel(i);
+    }
+
     void APU::tick()
     {
         if (powered_)
         {
-            for (unsigned i = 0; i < 4; ++i)
+            tickChannel(0);
+            tickChannel(1);
+            tickChannel(2);
+            tickChannel(3);
+
+            // Escritas, sequenciador e restauração podem mudar o DAC fora dos timers.
+            if (levelsDirty_)
             {
-                auto &c = channels_[i];
-                if (i < 2 && !dutyStarted_[i])
-                    continue;
-                if (c.timer > 1)
-                {
-                    --c.timer;
-                    continue;
-                }
-                c.timer = period(i);
-                if (i == 3 && (noiseRegister_ >> 4) >= 14)
-                    continue; // Com shift 14/15 o LFSR não recebe clock.
-                if (i < 2)
-                {
-                    dutyPosition_[i] = (dutyPosition_[i] + 1) & 7;
-                    dutyFirstSample_[i] = false;
-                }
-                else if (i == 2)
-                {
-                    wavePosition_ = (wavePosition_ + 1) & 31;
-                    const auto byte = waveRam_[wavePosition_ >> 1];
-                    waveSample_ = (wavePosition_ & 1) ? (byte & 0x0F) : (byte >> 4);
-                }
-                else
-                {
-                    const auto bit = static_cast<std::uint16_t>((lfsr_ ^ (lfsr_ >> 1)) & 1);
-                    lfsr_ = static_cast<std::uint16_t>((lfsr_ >> 1) | (bit << 14));
-                    if (noiseRegister_ & 8)
-                        lfsr_ = static_cast<std::uint16_t>((lfsr_ & ~0x40) | (bit << 6));
-                }
+                for (unsigned i = 0; i < 4; ++i)
+                    updateLevel(i);
+                levelsDirty_ = false;
             }
             for (unsigned i = 0; i < 4; ++i)
-            {
-                auto &c = channels_[i];
-                std::uint8_t out = 0;
-                if (c.enabled)
-                {
-                    if (i < 2)
-                        out = !dutyFirstSample_[i] && ((dutyPatterns[duty_[i]] >> dutyPosition_[i]) & 1) ? c.volume : 0;
-                    else if (i == 2)
-                        out = waveLevel_ ? waveSample_ >> (waveLevel_ - 1) : 0;
-                    else
-                        out = (lfsr_ & 1) ? 0 : c.volume;
-                }
-                c.output = out;
-                // DAC: nível digital 0..15 mapeado para +1..-1; DAC desligado emite 0.
-                channelSum_[i] += c.dac ? 1.0f - 2.0f * out / 15.0f : 0.0f;
-            }
+                channelSum_[i] += dacLevels_[i];
         }
         ++sampleTicks_;
         sampleAccumulator_ += sampleRate_;
@@ -474,7 +500,6 @@ namespace R2BOY::Core::APU
         right = right / 4.0f * static_cast<float>((volume_ & 7) + 1) / 8.0f;
 
         // Filtro passa-altas do capacitor de acoplamento, aplicado à taxa de saída.
-        const float charge = static_cast<float>(std::pow(capacitorCharge, static_cast<double>(ClockRate) / sampleRate_));
         float outLeft = 0, outRight = 0;
         bool dacsEnabled = false;
         for (unsigned i = 0; i < 4; ++i)
@@ -483,8 +508,8 @@ namespace R2BOY::Core::APU
         {
             outLeft = left - capacitorLeft_;
             outRight = right - capacitorRight_;
-            capacitorLeft_ = left - outLeft * charge;
-            capacitorRight_ = right - outRight * charge;
+            capacitorLeft_ = left - outLeft * charge_;
+            capacitorRight_ = right - outRight * charge_;
         }
 
         if (samples_.size() + 2 > maxQueuedSamples)
@@ -493,9 +518,15 @@ namespace R2BOY::Core::APU
         samples_.push_back(outRight);
     }
 
+    float APU::chargeForRate(std::uint32_t rate)
+    {
+        return static_cast<float>(std::pow(capacitorCharge, static_cast<double>(ClockRate) / rate));
+    }
+
     void APU::setSampleRate(std::uint32_t rate)
     {
         sampleRate_ = std::clamp<std::uint32_t>(rate, 8000, ClockRate);
+        charge_ = chargeForRate(sampleRate_);
         sampleAccumulator_ = 0;
         sampleTicks_ = 0;
         channelSum_.fill(0);
@@ -534,6 +565,7 @@ namespace R2BOY::Core::APU
                 waveRam_, noiseRegister_, lfsr_, dutyStarted_, dutyFirstSample_);
         if (archive.reading())
         {
+            levelsDirty_ = true;
             // Valida campos que indexam tabelas ou deslocamentos.
             if (frameStep_ > 7 || duty_[0] > 3 || duty_[1] > 3 || waveLevel_ > 3 || wavePosition_ > 31 ||
                 waveSample_ > 15 || dutyPosition_[0] > 7 || dutyPosition_[1] > 7)

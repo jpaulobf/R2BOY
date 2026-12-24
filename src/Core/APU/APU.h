@@ -97,7 +97,10 @@ namespace R2BOY::Core::APU
         std::uint16_t sweepTarget();
         void enableLength(unsigned index, bool enable);
         std::uint32_t period(unsigned index) const;
+        void updateLevel(unsigned index);
+        void tickChannel(unsigned index);
         void emit();
+        static float chargeForRate(std::uint32_t rate);
         std::uint8_t waveIndexForAccess() const;
 
         static constexpr std::uint16_t maxLength(unsigned index) { return index == 2 ? 256 : 64; }
@@ -126,6 +129,9 @@ namespace R2BOY::Core::APU
 
         // Saída: não serializada, pois pertence à sessão de áudio e não ao hardware.
         std::uint32_t sampleRate_ = 48000;
+        float charge_ = chargeForRate(sampleRate_);
+        std::array<float, 4> dacLevels_{};
+        bool levelsDirty_ = false;
         std::uint8_t outputChannels_ = 0x0F;
         std::array<int, 4> outputVolumes_{100, 100, 100, 100};
         std::uint32_t sampleAccumulator_ = 0;
