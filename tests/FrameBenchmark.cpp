@@ -25,6 +25,7 @@ namespace
     constexpr int warmup = 600, frames = 600;
     using State = std::vector<std::uint8_t>;
 
+    bool idle = false;
     DWORD_PTR workerMask = 0;
     void bindThread(DWORD_PTR mask)
     {
@@ -48,7 +49,7 @@ namespace
         using namespace Core::IO;
         const auto buttons = (frame >= 120 && frame < 126) || (frame >= 420 && frame < 426) || (frame >= 540 && frame < 546) ? BUTTON_START :
                              frame >= 600 ? BUTTON_RIGHT | (frame % 64 < 19 ? BUTTON_A : 0) : 0;
-        board.setButtons(buttons);
+        board.setButtons(idle ? 0 : buttons);
         const auto target = (frame + 1ull) * 70224;
         while (board.baseClockCycles() < target)
         {
@@ -233,7 +234,12 @@ int main(int argc, char **argv)
 {
     try
     {
-        require(argc == 4 || argc == 6, "frame_benchmark ROM bench|sample|verify runs [mainCPU workerCPU]");
+        if (argc > 4 && std::string(argv[argc - 1]) == "--idle")
+        {
+            idle = true;
+            --argc;
+        }
+        require(argc == 4 || argc == 6, "frame_benchmark ROM bench|sample|verify runs [mainCPU workerCPU] [--idle]");
         if (argc == 6)
         {
             const unsigned mainCPU = std::stoul(argv[4]), workerCPU = std::stoul(argv[5]);

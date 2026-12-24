@@ -576,6 +576,28 @@ namespace
         }
     }
 
+    void outputClockAcrossPowerChanges()
+    {
+        for (const auto rate : {44100u, 48000u, 96000u})
+        {
+            Core::APU::APU apu;
+            apu.setSampleRate(rate);
+            apu.reset();
+            constexpr unsigned ticks = 10000;
+            for (unsigned t = 0; t < ticks; ++t)
+            {
+                if (t % 100 == 40)
+                    apu.write(0xFF26, 0);
+                if (t % 100 == 80)
+                    apu.write(0xFF26, 0x80);
+                apu.tick();
+            }
+            const auto samples = apu.takeSamples();
+            check(samples.size() == 2 * (ticks * rate / apu.ClockRate),
+                  "NR52 power changes must preserve the output sample clock");
+        }
+    }
+
     void powerAndState()
     {
         Core::Board board(Core::Model::CGB);
@@ -652,6 +674,7 @@ int main()
         disconnectedDacs();
         poweredOffLengths();
         outputChannelPreferences();
+        outputClockAcrossPowerChanges();
         powerAndState();
         std::cout << "APU control tests passed\n";
         return 0;
