@@ -17,6 +17,7 @@
 /bootroms/
 docs/*
 !docs/SHADERS.md
+!docs/RomTester.md
 TODO.md
 tests/*.py
 tests/reference/*.c
