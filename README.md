@@ -166,6 +166,9 @@ imported automatically. Battery save data remains compatible; to reuse an older
 `.sav`, back it up and rename a copy to the new filename for the same ROM in
 `saves/`, with R2BOY closed.
 
+For MBC3 and HuC3 games with a real-time clock, time keeps passing while R2BOY is
+closed. The clock is stored in the same `.sav` file as your game progress.
+
 Version 0.3.0 loads only save state format 17. States from earlier versions must
 be recreated; renaming them does not make them compatible.
 
@@ -178,10 +181,13 @@ ROMs clears the history. Rewind is disabled by default.
 
 ## Known limitations
 
-Some games may show graphical glitches or fail to run correctly. Cartridge clocks (RTC) and parts of Game Boy Color support are still pending.
+Some games may show graphical glitches or fail to run correctly. HuC3 infrared
+communication and the cartridge speaker are not supported.
 Optional hacks can affect compatibility and can be toggled in the **Hacks** menu.
 Enable **Hacks > Enable CPU Overclock**, then adjust **CPU Multiplier** from
 1.00x to 2.00x (2.00x by default).
+
+See the [offline ROM tester](docs/RomTester.md) to check a game collection and review screenshots in your browser.
 
 ## Building
 
