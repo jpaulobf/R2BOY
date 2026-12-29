@@ -1900,11 +1900,11 @@ namespace
             check(rect.x == left && rect.y == main->MenuBarHeight + top && rect.w == width && rect.h == height,
                   "Integer Scaling must toggle between centered 4X and proportional 4.5X");
         };
-        checkImage(640, 576, 40, 36);
-        select("Integer Scaling");
         checkImage(720, 648, 0, 0);
         select("Integer Scaling");
         checkImage(640, 576, 40, 36);
+        select("Integer Scaling");
+        checkImage(720, 648, 0, 0);
         select("Fullscreen Stretched");
         checkFullscreen(true);
         escape();

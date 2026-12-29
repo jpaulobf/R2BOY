@@ -44,7 +44,7 @@ namespace R2BOY::Window
     struct VideoOptions
     {
         int scale = 4;
-        bool integerScaling = true;
+        bool integerScaling = false;
         SDL_ScaleMode filter = SDL_SCALEMODE_PIXELART;
         bool scanlines = false;
         int scanlinesLevel = 5;

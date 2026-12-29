@@ -704,7 +704,7 @@ namespace R2BOY::Window
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         auto state = std::make_unique<Impl>();
-        state->display.integerScaling = state->configManager.getValue("integer_scaling") != "0";
+        state->display.integerScaling = state->configManager.getValue("integer_scaling") == "1";
         ImGuiIO &io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         io.IniFilename = nullptr;
