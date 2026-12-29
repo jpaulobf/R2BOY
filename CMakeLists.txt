@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(R2BOY VERSION 0.6.0 LANGUAGES C CXX)
+project(R2BOY VERSION 0.7.0 LANGUAGES C CXX)
 set_source_files_properties(src/Window/Window.cpp PROPERTIES COMPILE_DEFINITIONS "R2_APP_VERSION=\"${PROJECT_VERSION}\"")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -106,6 +106,10 @@ target_compile_features(R2BOY PRIVATE cxx_std_17)
 set_target_properties(R2BOY PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(R2BOY PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
 find_package(Threads REQUIRED)
+
+add_executable(R2BOY-Tester tools/RomTester.cpp)
+target_link_libraries(R2BOY-Tester PRIVATE r2boy_core miniz Threads::Threads)
+
 target_link_libraries(R2BOY PRIVATE r2boy_imgui r2boy_core Threads::Threads)
 if(WIN32)
     target_link_libraries(R2BOY PRIVATE d3d11 d3dcompiler ole32 windowscodecs uuid)
@@ -124,6 +128,8 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME rom_tester COMMAND ${CMAKE_COMMAND}
+        -DTESTER=$<TARGET_FILE:R2BOY-Tester> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/RomTester.cmake)
   add_executable(video_layout_tests tests/VideoLayoutTests.cpp)
   target_include_directories(video_layout_tests PRIVATE src)
   add_test(NAME video_layout_tests COMMAND video_layout_tests)
