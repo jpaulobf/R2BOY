@@ -6,7 +6,9 @@
 namespace R2BOY::System
 {
     /**
-     * Persiste a RAM de cartuchos com bateria, sem incluir a RAM interna do console.
+     * Persiste RAM e RTC de cartuchos com bateria. O MBC3 com relógio acrescenta
+     * 48 bytes ao save e também aceita rodapé de 44 bytes ou RAM pura.
+     * HuC3 guarda 128 bytes de registradores compactados e 8 bytes de tempo Unix.
      * Cada ROM usa <SHA-256>.sav na pasta configurada; ROM simples e ZIP compartilham
      * o save dos mesmos bytes. MBC2 usa 512 bytes, um por célula de quatro bits.
      * Erros de I/O ou tamanho incompatível lançam exceção, preservando a RAM atual.
@@ -20,10 +22,10 @@ namespace R2BOY::System
         // Deriva o nome pelo SHA-256 da ROM; lança exceção se o cartucho estiver vazio.
         std::filesystem::path pathFor(const Core::Cartridge::Cartridge &cartridge) const;
 
-        // Retorna false se não houver bateria, RAM ou arquivo de save.
+        // Retorna false se não houver bateria, dados persistentes ou arquivo de save.
         bool load(Core::Cartridge::Cartridge &cartridge) const;
 
-                // Só grava RAM modificada com bateria. Usa arquivo temporário e substituição
+        // Só grava dados modificados com bateria. Usa arquivo temporário e substituição
         // no mesmo diretório; só limpa ramDirty após confirmar a gravação.
         bool save(Core::Cartridge::Cartridge &cartridge) const;
 

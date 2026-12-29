@@ -25,7 +25,7 @@ namespace R2BOY::System
 
     bool SaveFile::load(Core::Cartridge::Cartridge &cartridge) const
     {
-        if (!cartridge.hasBattery() || cartridge.ram().empty())
+        if (!cartridge.hasBattery() || (cartridge.ram().empty() && !cartridge.controller().hasRTC()))
             return false;
 
         const auto path = pathFor(cartridge);
@@ -36,10 +36,12 @@ namespace R2BOY::System
         if (!file)
             throw std::runtime_error("Unable to open save RAM: " + path.u8string());
 
-        if (file.tellg() != static_cast<std::streamoff>(cartridge.ram().size()))
+        const std::streamoff size = file.tellg();
+        if (size < 0 || static_cast<std::uintmax_t>(size) > SIZE_MAX ||
+            !cartridge.acceptsBatterySize(static_cast<std::size_t>(size)))
             throw std::runtime_error("Save RAM has an incompatible size: " + path.u8string());
 
-        std::vector<std::uint8_t> data(cartridge.ram().size());
+        std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
         file.seekg(0);
 
         if (!file.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(data.size())))
@@ -52,11 +54,11 @@ namespace R2BOY::System
 
     bool SaveFile::save(Core::Cartridge::Cartridge &cartridge) const
     {
-        if (!cartridge.hasBattery() || cartridge.ram().empty() || !cartridge.ramDirty())
+        if (!cartridge.hasBattery() || (cartridge.ram().empty() && !cartridge.controller().hasRTC()) || !cartridge.ramDirty())
             return false;
 
         const auto path = pathFor(cartridge);
-        writeAtomicFile(path, cartridge.ram());
+        writeAtomicFile(path, cartridge.batteryData());
         cartridge.markRamSaved();
 
         return true;
