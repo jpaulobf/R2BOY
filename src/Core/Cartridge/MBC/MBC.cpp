@@ -4,7 +4,7 @@
 
 namespace R2BOY::Core::Cartridge::MBC
 {
-    MBC::MBC(std::uint8_t type)
+    MBC::MBC(std::uint8_t type, std::size_t romSize, std::size_t ramSize)
     {
         switch (type)
         {
@@ -28,15 +28,27 @@ namespace R2BOY::Core::Cartridge::MBC
             hasRam_ = true;
             battery_ = type == 0x06;
             break;
+        case 0xFE:
+            kind_ = Kind::HuC3;
+            hasRam_ = battery_ = true;
+            break;
+        case 0xFF:
+            kind_ = Kind::HuC1;
+            hasRam_ = battery_ = true;
+            break;
         case 0x0F:
         case 0x10:
-            throw std::runtime_error("MBC3 cartridges with RTC are not supported yet.");
         case 0x11:
         case 0x12:
         case 0x13:
-            kind_ = Kind::MBC3;
-            hasRam_ = type != 0x11;
-            battery_ = type == 0x13;
+            rtc_ = type == 0x0F || type == 0x10;
+            hasRam_ = type == 0x10 || type == 0x12 || type == 0x13;
+            battery_ = rtc_ || type == 0x13;
+            // O MBC30 compartilha os códigos de tipo do MBC3. As capacidades
+            // declaradas indicam se há linhas adicionais para ROM ou RAM.
+            kind_ = romSize > 2 * 1024 * 1024 || (hasRam_ && ramSize > 32768)
+                        ? Kind::MBC30
+                        : Kind::MBC3;
             break;
         case 0x19:
         case 0x1A:
@@ -55,11 +67,20 @@ namespace R2BOY::Core::Cartridge::MBC
         reset();
     }
 
+    MBC MBC::wisdomTree()
+    {
+        MBC controller;
+        controller.kind_ = Kind::WisdomTree;
+        controller.reset();
+        return controller;
+    }
+
     void MBC::reset()
     {
-        ramEnabled_ = kind_ == Kind::ROMOnly;
-        romBank_ = 1;
+        ramEnabled_ = kind_ == Kind::ROMOnly || kind_ == Kind::HuC1;
+        romBank_ = kind_ == Kind::WisdomTree ? 0 : 1;
         secondaryBank_ = 0;
+        huC3Mode_ = 0;
         advancedMode_ = false;
         rumbleActive_ = false;
     }
@@ -68,6 +89,34 @@ namespace R2BOY::Core::Cartridge::MBC
     {
         if (address >= 0x8000 || kind_ == Kind::ROMOnly)
             return;
+        // Wisdom Tree: o endereço escrito seleciona a janela inteira de 32 KiB.
+        if (kind_ == Kind::WisdomTree)
+        {
+            if (address < 0x4000)
+                romBank_ = address;
+            return;
+        }
+        // O HuC1 seleciona ROM e RAM independentemente, inclusive o banco zero.
+        if (kind_ == Kind::HuC1)
+        {
+            if (address < 0x2000)
+                ramEnabled_ = (value & 0x0F) != 0x0E;
+            else if (address < 0x4000)
+                romBank_ = value & 0x3F;
+            else if (address < 0x6000)
+                secondaryBank_ = value & 7;
+            return;
+        }
+        if (kind_ == Kind::HuC3)
+        {
+            if (address < 0x2000)
+                huC3Mode_ = value & 15;
+            else if (address < 0x4000)
+                romBank_ = value & 0x7F;
+            else if (address < 0x6000)
+                secondaryBank_ = value & 3;
+            return;
+        }
         // No MBC2, A8 distingue habilitação de RAM da seleção de ROM em toda a faixa.
         if (kind_ == Kind::MBC2)
         {
@@ -93,7 +142,8 @@ namespace R2BOY::Core::Cartridge::MBC
             }
             else
             {
-                romBank_ = value & (kind_ == Kind::MBC1 ? 0x1F : 0x7F);
+                const auto mask = kind_ == Kind::MBC1 ? 0x1F : (kind_ == Kind::MBC30 ? 0xFF : 0x7F);
+                romBank_ = value & mask;
                 // Corrige 0 -> 1 antes de ignorar linhas de endereço ausentes.
                 if (romBank_ == 0)
                     romBank_ = 1;
@@ -103,7 +153,7 @@ namespace R2BOY::Core::Cartridge::MBC
         {
             if (kind_ == Kind::MBC1)
                 secondaryBank_ = value & 3;
-            else if (kind_ == Kind::MBC3)
+            else if (kind_ == Kind::MBC3 || kind_ == Kind::MBC30)
                 secondaryBank_ = value;
             else
             {
@@ -117,6 +167,8 @@ namespace R2BOY::Core::Cartridge::MBC
 
     std::size_t MBC::romBank(std::uint16_t address) const
     {
+        if (kind_ == Kind::WisdomTree)
+            return 2u * romBank_ + (address >> 14);
         if (kind_ == Kind::ROMOnly)
             return address < 0x4000 ? 0 : 1;
 
@@ -131,11 +183,17 @@ namespace R2BOY::Core::Cartridge::MBC
 
     std::optional<std::size_t> MBC::ramBank() const
     {
+        if (kind_ == Kind::HuC3)
+        {
+            if (huC3Mode_ == 0 || huC3Mode_ == 0xA)
+                return secondaryBank_;
+            return std::nullopt;
+        }
         if (!hasRam_ || !ramEnabled_)
             return std::nullopt;
 
-        // Seleções de RTC não expõem RAM; o relógio do MBC3 ainda não é implementado.
-        if (kind_ == Kind::MBC3 && secondaryBank_ > 3)
+        // Seleções de RTC não expõem RAM.
+        if ((kind_ == Kind::MBC3 && secondaryBank_ > 3) || (kind_ == Kind::MBC30 && secondaryBank_ > 7))
             return std::nullopt;
 
         if (kind_ == Kind::ROMOnly || kind_ == Kind::MBC2)
