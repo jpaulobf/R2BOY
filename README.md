@@ -56,7 +56,7 @@ and tile data have been copied, a worker emulates the next frame while SDL
 presents the current one. Both threads synchronize before audio, save states
 and the next input update.
 
-**Display > Integer Scaling** is on by default. It centers the largest whole
+**Display > Integer Scaling** is off by default. Enable it to center the largest whole
 multiple of 160 × 144 that fits in the window or fullscreen. Smaller windows
 use fractional scaling to keep the full image visible. Turn the option off
 for a proportional fit at any size. **Fullscreen Stretched** always fills the screen.
