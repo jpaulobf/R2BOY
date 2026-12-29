@@ -87,7 +87,7 @@ namespace R2BOY::Core::BUS
             joypad_.write(value, interrupts_);
             return;
         }
-        if ((address >= 0x8000 && address < 0xA000 && ppu_.blocksVRAM()) ||
+        if ((address >= 0x8000 && address < 0xA000 && ppu_.blocksVRAMWrite()) ||
             (address >= 0xFE00 && address < 0xFEA0 && ppu_.blocksOAM()))
             return;
         if ((address >= 0xFF40 && address <= 0xFF4B) || (address >= 0xFF68 && address <= 0xFF6C))

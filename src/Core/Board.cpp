@@ -77,7 +77,16 @@ namespace R2BOY::Core
         serial_.reset(executionMode_ == ExecutionMode::CGB);
         dma_.reset(model_ == Model::CGB);
         vramDMA_.reset(executionMode_ == ExecutionMode::CGB);
-        ppu_.reset(model_ == Model::CGB, executionMode_ == ExecutionMode::CGB);
+        ppu_.resetAfterBoot(model_ == Model::CGB, executionMode_ == ExecutionMode::CGB);
+        // Estas versões DX gravam mapas e paletas no modo 3. Identifique a imagem exata
+        // para preservar as restrições de hardware nos originais e em outras revisões.
+        static constexpr const char *mode3WriteRoms[] = {
+            "293B52D75A30F91F663A6217FCC2BBD77C989623902422841769007BC371969B", // Bugs Bunny Crazy Castle 2 DX 1.0
+            "28A7385242B5EC35663A6B8A24377B4D3CCD65DFA00193456086A0EF5AB8CF57", // Metroid II DX 2.0
+        };
+        for (const auto *identity : mode3WriteRoms)
+            if (cartridge_.identity() == identity)
+                ppu_.allowMode3Writes();
 
         // Perfil determinístico sem boot ROM: fases conhecidas DMG/CGB, sem
         // reproduzir o tempo variável da animação/interação da boot ROM original.
