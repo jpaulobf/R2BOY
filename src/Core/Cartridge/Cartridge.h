@@ -2,6 +2,8 @@
 
 #include "Core/StateArchive.h"
 #include "Header.h"
+#include "MBC3Clock.h"
+#include "HuC3Clock.h"
 #include "MBC/MBC.h"
 
 namespace R2BOY::Core::Cartridge
@@ -48,7 +50,15 @@ namespace R2BOY::Core::Cartridge
         void write(std::uint16_t address, std::uint8_t value);
 
         // Reinicia bancos e habilitação da RAM, preservando seus bytes.
-        void resetBanks() { mbc_.reset(); }
+        void resetBanks()
+        {
+            mbc_.reset();
+            clock_.resetLatch();
+            huC3_.resetPort();
+            heroPort_ = 0;
+            if (trainerRamAlwaysOn_)
+                mbc_.write(0x0000, 0x0A);
+        }
 
         // Consulta bancos e recursos do controlador, sem permitir reconfiguração externa.
         const MBC::MBC &controller() const { return mbc_; }
@@ -59,7 +69,9 @@ namespace R2BOY::Core::Cartridge
         // Exige cartucho carregado e um tipo de controlador com bateria.
         bool hasBattery() const { return loaded() && mbc_.hasBattery(); }
 
-        // Apenas mudanças efetivas nos bytes habilitados marcam a RAM como modificada.
+        std::vector<std::uint8_t> batteryData() const;
+        bool acceptsBatterySize(std::size_t size) const;
+        // Inclui a primeira gravação do relógio e escritas nos registradores RTC.
         bool ramDirty() const { return ramDirty_; }
 
         // Confirma a persistência dos bytes atuais; deve ser chamado após salvar com sucesso.
@@ -73,6 +85,13 @@ namespace R2BOY::Core::Cartridge
         void state(StateArchive &archive)
         {
             archive(mbc_, ram_);
+            // Somente tipos antes não suportados incluem os campos extras.
+            if (mbc_.kind() == MBC::MBC::Kind::HuC3)
+                huC3_.state(archive);
+            else if (mbc_.hasRTC())
+                clock_.state(archive);
+            if (hero_)
+                archive(heroPort_);
             if (archive.reading())
                 ramDirty_ = true;
         }
@@ -82,7 +101,14 @@ namespace R2BOY::Core::Cartridge
         std::string identity_;
         std::string source_;
         MBC::MBC mbc_;
+        MBC3Clock clock_;
+        HuC3Clock huC3_;
         std::vector<std::uint8_t> ram_;
+        bool donkeyKong5_ = false;
+        bool fixFoxiTrainer_ = false;
+        bool hero_ = false;
+        std::uint8_t heroPort_ = 0;
+        bool trainerRamAlwaysOn_ = false;
         bool ramDirty_ = false;
     };
 }
