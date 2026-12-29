@@ -12,6 +12,20 @@ namespace R2BOY::Core::PPU
         }
     }
 
+    void PPU::resetAfterBoot(bool colorHardware, bool colorMode)
+    {
+        reset(colorHardware, colorMode);
+        if (colorMode)
+        {
+            // Perfil sem boot ROM: entregue o controle em VBlank. Centipede testa
+            // os bancos de VRAM nos primeiros ciclos, antes de consultar STAT.
+            line_ = Height;
+            mode_ = 1;
+            coincidence_ = false;
+            windowTriggered_ = false;
+        }
+    }
+
     void PPU::reset(bool colorHardware, bool colorMode, bool afterBoot)
     {
         const bool unlimitedSprites = unlimitedSprites_;
@@ -168,7 +182,7 @@ namespace R2BOY::Core::PPU
             {
                 auto &index = address == 0xFF69 ? bgIndex_ : objIndex_;
                 auto &colors = address == 0xFF69 ? bgColors_ : objColors_;
-                if (!blocksVRAM())
+                if (!blocksVRAMWrite())
                     colors[index & 63] = value;
                 // Auto-incremento ocorre mesmo quando a escrita é bloqueada.
                 if (index & 0x80)

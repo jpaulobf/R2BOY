@@ -24,6 +24,7 @@ namespace R2BOY::Core::PPU
 
         // Reinicia registradores, FIFOs e frames; separa o modelo físico do modo do jogo.
         // afterBoot seleciona LCD ligado em modo 2; caso contrário, começa desligado.
+        void resetAfterBoot(bool colorHardware, bool colorMode);
         void reset(bool colorHardware = false, bool colorMode = false, bool afterBoot = true);
 
         // Avança um dot; dmaActive impede a seleção de sprites durante a varredura de OAM.
@@ -104,6 +105,10 @@ namespace R2BOY::Core::PPU
 
         // A CPU não acessa VRAM durante a transferência de pixels com LCD ligado.
         bool blocksVRAM() const { return enabled() && mode_ == 3; }
+
+        // Compatibilidade por cartucho. As leituras e o acesso à OAM continuam restritos.
+        void allowMode3Writes() { allowMode3Writes_ = true; }
+        bool blocksVRAMWrite() const { return blocksVRAM() && !allowMode3Writes_; }
 
         // A CPU não acessa OAM durante a seleção de sprites nem a transferência de pixels.
         bool blocksOAM() const { return enabled() && (mode_ == 2 || mode_ == 3); }
@@ -284,6 +289,7 @@ namespace R2BOY::Core::PPU
         unsigned windowPixel_ = 0;
         unsigned statWriteTicks_ = 0; // Pulso DMG: seleções de STAT ativas por um M-cycle.
         std::uint64_t frameNumber_ = 0;
+        bool allowMode3Writes_ = false;
         bool colorHardware_ = false, colorMode_ = false, statLine_ = false;
         bool windowTriggered_ = false, windowActive_ = false, windowDrawn_ = false;
         bool windowInsertionBlocked_ = false;
