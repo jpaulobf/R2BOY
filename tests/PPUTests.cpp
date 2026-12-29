@@ -1375,6 +1375,22 @@ namespace R2BOY::Test
             access.advance(172);
             access.bus.write(0xFF68, 63);
             check(access.bus.read(0xFF69) == 0x12, "mode 3 palette write must not change CRAM");
+
+            Fixture dx(true);
+            dx.ppu.allowMode3Writes();
+            dx.bus.write(0xFF40, 0x91);
+            dx.advance(80);
+            dx.bus.write(0x8000, 0x42);
+            dx.bus.write(0xFF68, 0);
+            dx.bus.write(0xFF69, 0x34);
+            check(dx.bus.read(0x8000) == 0xFF && dx.bus.read(0xFF69) == 0xFF && dx.ppu.blocksOAM(),
+                  "Mode 3 write compatibility must preserve read and OAM restrictions");
+            dx.advance(172);
+            check(dx.bus.read(0x8000) == 0x42 && dx.bus.read(0xFF69) == 0x34,
+                  "Mode 3 write compatibility must allow VRAM and palette updates");
+            dx.ppu.reset(true, true);
+            dx.advance(80);
+            check(dx.ppu.blocksVRAMWrite(), "Reset must discard cartridge-specific write compatibility");
         }
 
         void dmaAndBoard()

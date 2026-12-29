@@ -66,10 +66,40 @@ namespace R2BOY::Test
         }
     };
 
+    void wisdomTreeBanks()
+    {
+        std::vector<std::uint8_t> image(4 * 32768);
+        for (unsigned i = 0; i < 8; ++i)
+            image[i * 16384] = static_cast<std::uint8_t>(i);
+        checksums(image);
+        Cartridge cart;
+        cart.load(image, "plain.gb");
+        cart.write(3, 0);
+        check(cart.read(0) == 0 && cart.read(0x4000) == 1, "Blank header alone must not select Wisdom Tree");
+
+        const std::string signature = "WISDOM TREE";
+        std::copy(signature.begin(), signature.end(), image.begin() + 0x300);
+        for (auto separator : {32, 0})
+        {
+            image[0x306] = static_cast<std::uint8_t>(separator);
+            cart.load(image, "renamed.gb");
+            check(cart.read(0) == 0 && cart.read(0x4000) == 1, "Wisdom Tree must boot in bank zero");
+            cart.write(0x3fff, 0);
+            check(cart.read(0) == 6 && cart.read(0x4000) == 7, "Address selects both halves of a 32 KiB bank");
+            cart.write(0x4000, 1);
+            check(cart.read(0) == 6, "Upper half must ignore writes");
+            cart.write(1, 3);
+            check(cart.read(0) == 2 && cart.read(0x4000) == 3, "Bank selection must ignore the data byte");
+            cart.resetBanks();
+            check(cart.read(0) == 0 && cart.read(0x4000) == 1, "Reset must restore bank zero");
+        }
+    }
+
     int runCartridgeTests()
     {
         try
         {
+            wisdomTreeBanks();
             const std::vector<std::uint8_t> crcReference = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
             check(RomFile::hash(crcReference) == "CBF43926", "standard CRC32 reference");
             check(RomFile::hash({}) == "00000000", "CRC32 zero padding");

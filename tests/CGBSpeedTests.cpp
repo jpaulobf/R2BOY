@@ -448,6 +448,23 @@ namespace
               "overclock must resume after the native switching pause without changing the preference");
     }
 
+    void earlyVRAMBankProbe()
+    {
+        Fixture f;
+        f.program({0x3E, 1, 0xE0, 0x4F, 0x3E, 0xFF, 0xEA, 0xFF, 0x9B,
+                   0xAF, 0xE0, 0x4F, 0xEA, 0xFF, 0x9B},
+                  0xC010);
+        // Reach the bank probe 60 cycles after reset, as in Centipede.
+        auto registers = f.board.cpu().registers();
+        registers.pc -= 15;
+        f.board.cpu().reset(registers);
+        for (int i = 0; i < 22; ++i)
+            f.board.step();
+        check(f.board.read(0x9BFF) == 0, "CGB bank zero must be accessible at startup");
+        f.board.write(0xFF4F, 1);
+        check(f.board.read(0x9BFF) == 0xFF, "CGB startup probe must preserve bank one");
+    }
+
     void videoMemoryAndIRQs()
     {
         for (const bool doubled : {false, true})
@@ -549,6 +566,7 @@ int main()
         peripheralClocks();
         softwareSwitchAndInterrupts();
         videoAndStates();
+        earlyVRAMBankProbe();
         videoMemoryAndIRQs();
         cpuOverclock();
         fractionalCPUOverclock();

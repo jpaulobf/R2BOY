@@ -49,6 +49,147 @@ namespace R2BOY::Test
             return data;
         }
 
+        void huC3Cartridge(System::SaveFile &saves)
+        {
+            Core::Board board;
+            const auto image = rom(0xFE, 64, 3);
+            board.loadCartridge(image, "HuC3");
+            auto &cart = board.cartridge();
+            const auto mode = [&](int value)
+            { cart.write(0, value); };
+            const auto command = [&](int value)
+            {
+                mode(0xB);
+                cart.write(0xBFFF, value);
+                mode(0xD);
+                cart.write(0xA000, 0xFE);
+                check(cart.read(0xA123) & 1, "HuC3 ready after command");
+                mode(0xC);
+                return cart.read(0xA000) & 15;
+            };
+            const auto seek = [&](int address)
+            {
+                command(0x40 | (address & 15));
+                command(0x50 | (address >> 4));
+            };
+            cart.write(0x2000, 0);
+            check(cart.read(0x4000) == 0, "HuC3 maps bank zero");
+            cart.write(0x2000, 63);
+            check(cart.read(0x4000) == 63, "HuC3 bank 63");
+            for (int i = 0; i < 4; ++i)
+            {
+                mode(0xFA);
+                cart.write(0x4000, i);
+                cart.write(0xA000, 10 + i);
+                mode(0);
+                cart.write(0xA000, 0);
+                check(cart.read(0xA000) == 10 + i, "HuC3 read-only RAM");
+            }
+            mode(0xE);
+            check(!(cart.read(0xA000) & 1), "HuC3 infrared idle");
+            check(command(0xE2) == 1, "HuC3 startup status");
+            seek(0);
+            for (int n : {15, 9, 5, 2, 0, 0, 0})
+                command(0x30 | n);
+            command(0x61); // day 2, 23:59
+            check(saves.save(cart), "HuC3 battery save");
+            cart.load(image, "HuC3");
+            check(saves.load(cart), "HuC3 battery restore");
+            cart.write(0x4000, 3);
+            check(cart.read(0xA000) == 13, "HuC3 restored SRAM");
+            command(0x60);
+            seek(0);
+            check(command(0x10) == 15, "HuC3 restored clock");
+            const auto state = board.saveState();
+            command(0x30);
+            board.loadState(state);
+            check(command(0x10) == 9, "HuC3 cursor and data restored");
+            auto data = cart.batteryData();
+            const auto past = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count() -
+                              120;
+            for (int i = 0; i < 8; ++i)
+                data[data.size() - 8 + i] = past >> (8 * i);
+            cart.restoreBatteryRam(data);
+            command(0x60);
+            seek(0);
+            check(command(0x10) == 1 && command(0x10) == 0 && command(0x10) == 0 &&
+                      command(0x10) == 3,
+                  "HuC3 midnight rollover while closed");
+        }
+
+        void cartridgeClock(System::SaveFile &saves)
+        {
+            Core::Board board;
+            auto &cart = board.cartridge();
+            const auto select = [&](int reg)
+            { cart.write(0x4000, reg); };
+            const auto latch = [&]
+            { cart.write(0x6000, 0); cart.write(0x6000, 1); };
+            const auto read = [&](int reg)
+            { select(reg); return cart.read(reg < 4 ? 0xA000 : 0xBFFF); };
+            const auto write = [&](int reg, int value)
+            { select(reg); cart.write(0xA000, value); };
+
+            board.loadCartridge(rom(0x10, 128, 3), "timer and RAM");
+            check(cart.hasBattery() && cart.ram().size() == 32768, "MBC3 timer and RAM");
+            write(8, 22);
+            check(read(8) == 0xFF, "disabled clock");
+            cart.write(0, 10);
+            write(3, 0x91);
+            write(12, 0x40);
+            write(8, 15);
+            latch();
+            write(8, 24);
+            cart.write(0x6000, 1);
+            check(read(8) == 15 && read(3) == 0x91 && read(7) == 0xFF, "stable latch and RAM isolation");
+            cart.write(0x6000, 0);
+            auto state = board.saveState();
+            write(8, 32);
+            board.loadState(state);
+            check(read(8) == 15, "state restores latched clock");
+            cart.write(0x6000, 1);
+            check(read(8) == 24, "state restores live clock and pending latch");
+            check(saves.save(cart) && std::filesystem::file_size(saves.pathFor(cart)) == 32816,
+                  "RAM plus RTC save");
+            write(8, 0);
+            write(3, 0);
+            check(saves.load(cart), "load RAM and RTC");
+            latch();
+            check(read(8) == 24 && read(3) == 0x91 && !cart.ramDirty(), "timer and RAM persisted");
+            cart.restoreBatteryRam(std::vector<std::uint8_t>(32768, 0x52));
+            check(read(3) == 0x52 && cart.ramDirty(), "import RAM without timer footer");
+
+            cart.load(rom(0x0F), "timer only");
+            check(cart.ram().empty() && saves.save(cart) && saves.load(cart), "clock without SRAM");
+            cart.write(0, 10);
+            check(read(0) == 0xFF, "clock only has no RAM banks");
+            // Simulate a save made just before the 512-day rollover.
+            std::vector<std::uint8_t> data(44);
+            data[0] = data[4] = 59;
+            data[8] = 23;
+            data[12] = 255;
+            data[16] = 1;
+            const auto past = std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count() -
+                              3;
+            for (int i = 0; i < 4; ++i)
+                data[40 + i] = past >> (8 * i);
+            cart.restoreBatteryRam(data);
+            latch();
+            check(read(12) == 0x80 && read(11) == 0 && read(10) == 0 && read(9) == 0 && read(8) >= 2,
+                  "offline elapsed time, rollover and carry");
+            data[16] = 0x41;
+            cart.restoreBatteryRam(data);
+            latch();
+            check(read(12) == 0x41 && read(8) == 59 && read(11) == 255, "halted clock stays stopped");
+            write(12, 0);
+            latch();
+            check(read(12) == 0, "software can resume and clear flags");
+        }
+
         void cartridgeBanks()
         {
             Core::Cartridge::Cartridge cart;
@@ -104,6 +245,14 @@ namespace R2BOY::Test
             cart.write(0, 0x0A);
             check(cart.read(0xA001) == 0xFB, "disabled MBC2 writes ignored");
 
+            // O título e as capacidades da edição de Hong Kong não bastam para trocar o MBC.
+            auto lookalike = rom(3, 64, 3);
+            const std::string title = "POCKETMON BE";
+            std::copy(title.begin(), title.end(), lookalike.begin() + 0x134);
+            rejects([&]
+                    { cart.load(lookalike, "Pokemon - Red Version (Hong Kong).gb"); },
+                    "MBC1 validation must still reject unrelated images with the same title and sizes");
+
             cart.load(rom(0x13, 128, 3), "MBC3");
             cart.write(0x2000, 0x20);
             check(cart.read(0x4000) == 32, "MBC3 bank 32 supported");
@@ -115,6 +264,37 @@ namespace R2BOY::Test
             check(cart.read(0xA000) == 0xFF, "MBC3 missing RTC must not alias RAM");
             cart.write(0x4000, 3);
             check(cart.read(0xA000) == 0x66, "MBC3 RAM bank isolation");
+
+            cart.write(0x2000, 0x80);
+            check(cart.read(0x4000) == 1, "MBC3 still masks the eighth ROM bit");
+
+            cart.load(rom(0x10, 128, 5), "MBC30 Crystal");
+            cart.write(0, 0x0A);
+            for (int i = 0; i < 8; ++i)
+            {
+                cart.write(0x4000, i);
+                cart.write(0xA000, 0x30 + i);
+            }
+            cart.write(0x4000, 12);
+            cart.write(0xA000, 0x40);
+            cart.write(0x6000, 0);
+            cart.write(0x6000, 1);
+            check(cart.read(0xA000) == 0x40, "MBC30 RTC follows bank seven");
+            const auto saved = cart.batteryData();
+            check(saved.size() == 65536 + 48, "MBC30 save size with RTC");
+            cart.load(rom(0x10, 128, 5), "restored");
+            cart.restoreBatteryRam(saved);
+            cart.write(0, 0x0A);
+            for (int i = 0; i < 8; ++i)
+            {
+                cart.write(0x4000, i);
+                check(cart.read(0xA000) == 0x30 + i, "MBC30 independent RAM banks");
+            }
+            cart.load(rom(0x10, 256, 3), "MBC30 expanded ROM");
+            cart.write(0x2000, 0xFF);
+            check(cart.read(0x4000) == 255, "MBC30 eighth ROM bit");
+            rejects([&]
+                    { cart.load(rom(0x10, 128, 4), "oversized"); }, "MBC30 accepted 128 KiB RAM");
 
             cart.load(rom(0x1B, 512, 4), "MBC5");
             cart.write(0x2000, 0);
@@ -134,8 +314,6 @@ namespace R2BOY::Test
             cart.write(0x4000, 8);
             check(cart.controller().rumbleActive() && cart.read(0xA000) == 0x44, "rumble bit is not RAM bank bit");
 
-            rejects([&]
-                    { cart.load(rom(0x10), "RTC"); }, "RTC cartridge silently accepted");
             rejects([&]
                     { cart.load(rom(0xFC), "camera"); }, "unsupported controller accepted");
             check(cart.source() == "rumble", "unsupported load replaced current cartridge");
@@ -273,6 +451,30 @@ namespace R2BOY::Test
                 }
             } cleanup{root};
             System::SaveFile saves(root / "saves");
+            Core::Cartridge::Cartridge hudson;
+            const auto huc1 = rom(0xFF, 64, 3);
+            hudson.load(huc1, "HuC1");
+            check(hudson.hasBattery() && hudson.ram().size() == 32768, "HuC1 battery RAM");
+            hudson.write(0x2000, 0xFF);
+            hudson.write(0xA000, 0x42);
+            hudson.write(0x4000, 3);
+            hudson.write(0x6000, 1);
+            check(hudson.read(0x4000) == 63 && hudson.read(0) == 0 && hudson.read(0xA000) == 0xFF,
+                  "HuC1 ROM and RAM banks are independent");
+            hudson.write(0x2000, 0);
+            check(hudson.read(0x4000) == 0, "HuC1 permits ROM bank zero");
+            hudson.write(0xA000, 0x93);
+            saves.save(hudson);
+            hudson.write(0, 0x0E);
+            hudson.write(0xA000, 1);
+            check(hudson.read(0xA000) == 0xC0 && !hudson.ramDirty(), "HuC1 idle IR must isolate RAM");
+            hudson.write(0, 0);
+            check(hudson.read(0xA000) == 0x93, "HuC1 returns to the selected RAM bank");
+            hudson.load(huc1, "HuC1");
+            check(saves.load(hudson) && hudson.read(0xA000) == 0x42, "HuC1 reload bank zero");
+            hudson.write(0x4000, 3);
+            check(hudson.read(0xA000) == 0x93, "HuC1 reload bank three");
+
             std::vector<std::uint8_t> collisionA(32768), collisionB;
             collisionA[0x147] = 3;
             collisionA[0x149] = 2;
@@ -283,6 +485,8 @@ namespace R2BOY::Test
             collisionB[32766] = 0x95;
             collisionB[32767] = 0xFF;
             check(Common::RomFile::hash(collisionA) == Common::RomFile::hash(collisionB), "CRC collision fixture");
+            huC3Cartridge(saves);
+            cartridgeClock(saves);
             Core::Cartridge::Cartridge first, second;
             first.load(collisionA, "first");
             second.load(collisionB, "second");
