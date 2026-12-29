@@ -31,11 +31,19 @@ jobs:
       - name: Configure CMake
         # Seleciona o compilador MinGW para o build Windows.
         run: |
-          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+          cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DR2BOY_WINDOWS_GUI_SUBSYSTEM=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 
       - name: Build Project
         run: |
           cmake --build build --config Release --parallel
+
+      - name: Verify Windows GUI subsystem
+        shell: pwsh
+        run: |
+          $headers = & objdump -p bin/R2BOY.exe
+          if ($LASTEXITCODE -ne 0 -or -not ($headers -match '^Subsystem\s+0*2\s')) {
+            throw 'O executável deve usar o subsistema Windows GUI.'
+          }
 
       - name: Prepare Artifacts
         # Inclui o runtime do MinGW para executar em máquinas sem o compilador.

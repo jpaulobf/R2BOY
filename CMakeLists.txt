@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(R2BOY VERSION 0.7.0 LANGUAGES C CXX)
+option(R2BOY_WINDOWS_GUI_SUBSYSTEM "Build the Windows application without a console" OFF)
 set_source_files_properties(src/Window/Window.cpp PROPERTIES COMPILE_DEFINITIONS "R2_APP_VERSION=\"${PROJECT_VERSION}\"")
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -112,6 +113,9 @@ target_link_libraries(R2BOY-Tester PRIVATE r2boy_core miniz Threads::Threads)
 
 target_link_libraries(R2BOY PRIVATE r2boy_imgui r2boy_core Threads::Threads)
 if(WIN32)
+    if(R2BOY_WINDOWS_GUI_SUBSYSTEM)
+        set_target_properties(R2BOY PROPERTIES WIN32_EXECUTABLE TRUE)
+    endif()
     target_link_libraries(R2BOY PRIVATE d3d11 d3dcompiler ole32 windowscodecs uuid)
 endif()
 add_custom_command(TARGET R2BOY POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -223,6 +227,8 @@ if(BUILD_TESTING)
         set_tests_properties(shader_menu_tests PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_RENDER_DRIVER=software" TIMEOUT 60)
     endif()
     add_test(NAME window_input_tests COMMAND window_input_tests)
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/window-input-test")
+    set_tests_properties(window_input_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/window-input-test")
     add_test(NAME profile_tests COMMAND window_input_tests --profiles)
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/profile-test")
     set_tests_properties(profile_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/profile-test"
