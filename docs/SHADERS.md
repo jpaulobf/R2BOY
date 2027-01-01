@@ -1,6 +1,6 @@
 # Shaders do R2BOY
 
-O menu Display > Shaders oferece None, Gauss Scanlines, HQ2, CRT, CRT 3D e
+O menu Options > Display > Shaders oferece None, Gauss Scanlines, HQ2, CRT, CRT 3D e
 ScaleFX. Eles usam a pipeline experimental portada do R2NESV2. O processamento
 é aplicado ao framebuffer 160x144 depois da paleta DMG e do filtro de
 scanlines existente, sem alterar o framebuffer do núcleo, e antes da interface.
