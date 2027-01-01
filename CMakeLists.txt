@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(R2BOY VERSION 0.7.1 LANGUAGES C CXX)
+project(R2BOY VERSION 0.7.2 LANGUAGES C CXX)
 option(R2BOY_WINDOWS_GUI_SUBSYSTEM "Build the Windows application without a console" OFF)
 set_source_files_properties(src/Window/Window.cpp PROPERTIES COMPILE_DEFINITIONS "R2_APP_VERSION=\"${PROJECT_VERSION}\"")
 
