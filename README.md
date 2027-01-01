@@ -31,19 +31,19 @@ On Linux, launch the extracted executable with `./R2BOY`.
 Launch R2BOY, choose **File > Open ROM...** (or press **Ctrl+O**) and select a
 game. If a ZIP contains multiple games, choose one from the list.
 
-The **Display** menu provides window scales, fullscreen modes and visual options.
-**Display > Render** switches between Software, DirectX (Direct3D 11), OpenGL
+The **Options > Display** menu provides window scales, fullscreen modes and visual options.
+**Options > Display > Render** switches between Software, DirectX (Direct3D 11), OpenGL
 and Vulkan without restarting the game. SDL drivers missing from the build are
 disabled. A failed switch keeps the previous renderer. The selection is saved
 in `resources/config.ini`. If the saved driver fails at startup, R2BOY tries
 Software. The `SDL_RENDER_DRIVER` environment variable overrides the saved choice
 at startup.
 
-**Display > Render with GPU** is off by default and requires Windows with
+**Options > Display > Render with GPU** is off by default and requires Windows with
 Direct3D 12. An emulator profile can enable it at startup. The PPU still fetches tiles and sprites at dot timing. A compute
 shader resolves background/window and sprite priority, expands DMG and CGB
 colors, and applies the palette preset and scanlines directly to the SDL GPU
-texture. **Display > Render** is disabled while GPU composition is active.
+texture. **Options > Display > Render** is disabled while GPU composition is active.
 Turning it off restores the previous renderer and re-enables the menu.
 The separate **Shaders** effects use
 CPU composition while enabled. Save states remain compatible with CPU mode.
@@ -56,14 +56,14 @@ and tile data have been copied, a worker emulates the next frame while SDL
 presents the current one. Both threads synchronize before audio, save states
 and the next input update.
 
-**Display > Integer Scaling** is off by default. Enable it to center the largest whole
+**Options > Display > Integer Scaling** is off by default. Enable it to center the largest whole
 multiple of 160 × 144 that fits in the window or fullscreen. Smaller windows
 use fractional scaling to keep the full image visible. Turn the option off
 for a proportional fit at any size. **Fullscreen Stretched** always fills the screen.
-**Display > Pixel Art** is the default SDL filter. Selecting **Bilinear Filter**
+**Options > Display > Pixel Art** is the default SDL filter. Selecting **Bilinear Filter**
 switches off Pixel Art and vice versa. Uncheck the active filter to use nearest
 neighbor scaling. Shaders use their own filtering.
-The **Display > Shaders** effects currently require the Windows Direct3D 11 backend;
+The **Options > Display > Shaders** effects currently require the Windows Direct3D 11 backend;
 the normal display remains available on Linux and if a shader cannot be loaded.
 Press **Esc** to leave fullscreen.
 
@@ -81,7 +81,7 @@ Press **Esc** to leave fullscreen.
 
 Gamepads can use the D-pad or left stick to move. With Xbox button labels,
 A / B map to Game Boy B / A, and X / Y provide Turbo B / Turbo A.
-Use **Input > Invert BA/YB Buttons** to switch the action-button layout.
+Use **Options > Input > Invert BA/YB Buttons** to switch the action-button layout.
 
 | Shortcut | Action |
 | --- | --- |
@@ -172,7 +172,7 @@ closed. The clock is stored in the same `.sav` file as your game progress.
 Version 0.3.0 loads only save state format 17. States from earlier versions must
 be recreated; renaming them does not make them compatible.
 
-Enable **Hacks > Enable Rewind** to keep up to ten seconds of emulated history
+Enable **Options > Hacks > Enable Rewind** to keep up to ten seconds of emulated history
 in memory. Hold **Caps Lock** to go back; release it to resume from that point.
 **Rewind Level** selects Light (one snapshot every 10 frames), Normal (every 5
 frames, the default), or Precise (every frame). Audio is muted while rewinding.
@@ -183,8 +183,8 @@ ROMs clears the history. Rewind is disabled by default.
 
 Some games may show graphical glitches or fail to run correctly. HuC3 infrared
 communication and the cartridge speaker are not supported.
-Optional hacks can affect compatibility and can be toggled in the **Hacks** menu.
-Enable **Hacks > Enable CPU Overclock**, then adjust **CPU Multiplier** from
+Optional hacks can affect compatibility and can be toggled in the **Options > Hacks** menu.
+Enable **Options > Hacks > Enable CPU Overclock**, then adjust **CPU Multiplier** from
 1.00x to 2.00x (2.00x by default).
 
 See the [offline ROM tester](docs/RomTester.md) to check a game collection and review screenshots in your browser.
