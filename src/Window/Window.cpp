@@ -187,82 +187,89 @@ namespace R2BOY::Window
                             running = false;
                         ImGui::EndMenu();
                     }
-                    drawDisplayMenu({nativeWindow, display, renderTiles, renderSprites, renderWindow,
-                                     renderLayersCallback, vsyncEnabled, toggleVSync, palettePresets.data(), palettePresets.size()});
-                    if (ImGui::BeginMenu("Audio"))
+                    if (ImGui::BeginMenu("Options"))
                     {
-                        if (ImGui::MenuItem("Master Sound", nullptr, &masterSound) && soundCallback)
-                            soundCallback(masterSound, soundChannels);
-                        ImGui::SetNextItemWidth(160.0f);
-                        if (ImGui::SliderInt("Volume", &soundVolume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp) && volumeCallback)
-                            volumeCallback(soundVolume);
+                        drawDisplayMenu({nativeWindow, display, renderTiles, renderSprites, renderWindow,
+                                         renderLayersCallback, vsyncEnabled, toggleVSync, palettePresets.data(), palettePresets.size()});
                         ImGui::Separator();
-                        constexpr const char *labels[] = {"Pulse 1", "Pulse 2", "Wave", "Noise"};
-                        for (unsigned i = 0; i < 4; ++i)
+                        if (ImGui::BeginMenu("Audio"))
                         {
-                            if (i > 0)
-                                ImGui::Separator();
-                            if (ImGui::MenuItem(labels[i], nullptr, (soundChannels & (1 << i)) != 0))
-                            {
-                                soundChannels ^= 1 << i;
-                                if (soundCallback)
-                                    soundCallback(masterSound, soundChannels);
-                            }
-                            ImGui::PushID(static_cast<int>(i));
+                            if (ImGui::MenuItem("Master Sound", nullptr, &masterSound) && soundCallback)
+                                soundCallback(masterSound, soundChannels);
                             ImGui::SetNextItemWidth(160.0f);
-                            if (ImGui::SliderInt("Volume", &channelVolumes[i], 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp) && channelVolumeCallback)
-                                channelVolumeCallback(i, channelVolumes[i]);
-                            ImGui::PopID();
-                        }
-                        ImGui::EndMenu();
-                    }
-                    if (ImGui::BeginMenu("Input"))
-                    {
-                        if (ImGui::MenuItem("Invert BA/YB Buttons", nullptr, &invertBAYB) && invertBAYBCallback)
-                            invertBAYBCallback(invertBAYB);
-                        ImGui::Separator();
-                        if (ImGui::MenuItem("Configure Keyboard..."))
-                        {
-                            keyboardDialog.setInverted(invertBAYB);
-                            keyboardDialog.open();
-                        }
-                        ImGui::EndMenu();
-                    }
-                    if (ImGui::BeginMenu("Hacks"))
-                    {
-                        if (ImGui::MenuItem("Enable Fast Forward", "Tab / R2 (hold)", &fastForwardEnabled) && fastForwardCallback)
-                            fastForwardCallback(fastForwardEnabled);
-                        ImGui::MenuItem("Enable Rewind", "Caps Lock / L2 (hold)", &rewindEnabled);
-                        if (ImGui::BeginMenu("Rewind Level", rewindEnabled))
-                        {
-                            constexpr const char *levels[] = {"Light", "Normal", "Precise"};
-                            for (int level = 0; level < 3; ++level)
-                                if (ImGui::MenuItem(levels[level], nullptr, rewindLevel == level))
-                                    rewindLevel = level;
+                            if (ImGui::SliderInt("Volume", &soundVolume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp) && volumeCallback)
+                                volumeCallback(soundVolume);
+                            ImGui::Separator();
+                            constexpr const char *labels[] = {"Pulse 1", "Pulse 2", "Wave", "Noise"};
+                            for (unsigned i = 0; i < 4; ++i)
+                            {
+                                if (i > 0)
+                                    ImGui::Separator();
+                                if (ImGui::MenuItem(labels[i], nullptr, (soundChannels & (1 << i)) != 0))
+                                {
+                                    soundChannels ^= 1 << i;
+                                    if (soundCallback)
+                                        soundCallback(masterSound, soundChannels);
+                                }
+                                ImGui::PushID(static_cast<int>(i));
+                                ImGui::SetNextItemWidth(160.0f);
+                                if (ImGui::SliderInt("Volume", &channelVolumes[i], 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp) && channelVolumeCallback)
+                                    channelVolumeCallback(i, channelVolumes[i]);
+                                ImGui::PopID();
+                            }
                             ImGui::EndMenu();
                         }
                         ImGui::Separator();
-                        if (ImGui::MenuItem("Enable Unlimited Sprites", nullptr, &unlimitedSpritesEnabled) && unlimitedSpritesCallback)
-                            unlimitedSpritesCallback(unlimitedSpritesEnabled);
-                        ImGui::Separator();
-                        if (ImGui::MenuItem("Enable CPU Overclock", nullptr, &cpuOverclockEnabled) && cpuOverclockCallback)
-                            cpuOverclockCallback(cpuOverclockEnabled);
-                        ImGui::BeginDisabled(!cpuOverclockEnabled);
-                        ImGui::SetNextItemWidth(150.0f);
-                        float multiplier = cpuOverclockPercent / 100.0f;
-                        if (ImGui::SliderFloat("CPU Multiplier", &multiplier, 1.0f, 2.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp))
+                        if (ImGui::BeginMenu("Input"))
                         {
-                            const int percent = static_cast<int>(multiplier * 100.0f + 0.5f);
-                            if (percent != cpuOverclockPercent)
+                            if (ImGui::MenuItem("Invert BA/YB Buttons", nullptr, &invertBAYB) && invertBAYBCallback)
+                                invertBAYBCallback(invertBAYB);
+                            ImGui::Separator();
+                            if (ImGui::MenuItem("Configure Keyboard..."))
                             {
-                                cpuOverclockPercent = percent;
-                                if (cpuOverclockPercentCallback)
-                                    cpuOverclockPercentCallback(percent);
+                                keyboardDialog.setInverted(invertBAYB);
+                                keyboardDialog.open();
                             }
+                            ImGui::EndMenu();
                         }
-                        ImGui::EndDisabled();
                         ImGui::Separator();
-                        ImGui::MenuItem("Enable Serial Output", nullptr, &serialOutputEnabled);
+                        if (ImGui::BeginMenu("Hacks"))
+                        {
+                            if (ImGui::MenuItem("Enable Fast Forward", "Tab / R2 (hold)", &fastForwardEnabled) && fastForwardCallback)
+                                fastForwardCallback(fastForwardEnabled);
+                            ImGui::MenuItem("Enable Rewind", "Caps Lock / L2 (hold)", &rewindEnabled);
+                            if (ImGui::BeginMenu("Rewind Level", rewindEnabled))
+                            {
+                                constexpr const char *levels[] = {"Light", "Normal", "Precise"};
+                                for (int level = 0; level < 3; ++level)
+                                    if (ImGui::MenuItem(levels[level], nullptr, rewindLevel == level))
+                                        rewindLevel = level;
+                                ImGui::EndMenu();
+                            }
+                            ImGui::Separator();
+                            if (ImGui::MenuItem("Enable Unlimited Sprites", nullptr, &unlimitedSpritesEnabled) && unlimitedSpritesCallback)
+                                unlimitedSpritesCallback(unlimitedSpritesEnabled);
+                            ImGui::Separator();
+                            if (ImGui::MenuItem("Enable CPU Overclock", nullptr, &cpuOverclockEnabled) && cpuOverclockCallback)
+                                cpuOverclockCallback(cpuOverclockEnabled);
+                            ImGui::BeginDisabled(!cpuOverclockEnabled);
+                            ImGui::SetNextItemWidth(150.0f);
+                            float multiplier = cpuOverclockPercent / 100.0f;
+                            if (ImGui::SliderFloat("CPU Multiplier", &multiplier, 1.0f, 2.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp))
+                            {
+                                const int percent = static_cast<int>(multiplier * 100.0f + 0.5f);
+                                if (percent != cpuOverclockPercent)
+                                {
+                                    cpuOverclockPercent = percent;
+                                    if (cpuOverclockPercentCallback)
+                                        cpuOverclockPercentCallback(percent);
+                                }
+                            }
+                            ImGui::EndDisabled();
+                            ImGui::Separator();
+                            ImGui::MenuItem("Enable Serial Output", nullptr, &serialOutputEnabled);
+                            ImGui::EndMenu();
+                        }
                         ImGui::EndMenu();
                     }
                     profiles.draw();

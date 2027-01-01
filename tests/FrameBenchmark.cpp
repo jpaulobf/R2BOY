@@ -47,8 +47,8 @@ namespace
     void advance(Core::Board &board, int frame)
     {
         using namespace Core::IO;
-        const auto buttons = (frame >= 120 && frame < 126) || (frame >= 420 && frame < 426) || (frame >= 540 && frame < 546) ? BUTTON_START :
-                             frame >= 600 ? BUTTON_RIGHT | (frame % 64 < 19 ? BUTTON_A : 0) : 0;
+        const auto buttons = (frame >= 120 && frame < 126) || (frame >= 420 && frame < 426) || (frame >= 540 && frame < 546) ? BUTTON_START : frame >= 600 ? BUTTON_RIGHT | (frame % 64 < 19 ? BUTTON_A : 0)
+                                                                                                                                                           : 0;
         board.setButtons(idle ? 0 : buttons);
         const auto target = (frame + 1ull) * 70224;
         while (board.baseClockCycles() < target)
@@ -149,10 +149,15 @@ namespace
         if (gpu)
         {
             auto *main = ImGui::FindWindowByID(ImHashStr(Window::MainWindowId));
-            ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
+            ImGui::ActivateItemByID(ImHashStr("Options", 0, main->GetID("##MenuBar")));
             draw();
             draw();
-            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
+            auto *options = ImGui::FindWindowByName("Options###Menu_00");
+            require(options && options->Active, "Options");
+            ImGui::ActivateItemByID(options->GetID("Display"));
+            draw();
+            draw();
+            auto *menu = ImGui::FindWindowByName("Display###Menu_01");
             require(menu && menu->Active, "Display");
             ImGui::ActivateItemByID(menu->GetID("Render with GPU"));
             draw();
@@ -177,7 +182,9 @@ namespace
         const std::string driver = SDL_GetRendererName(renderer);
         System::EmulationWorker worker;
         if (workerMask)
-            worker.duringPresentation([] { bindThread(workerMask); }, [](auto start) { start(); });
+            worker.duringPresentation([]
+                                      { bindThread(workerMask); }, [](auto start)
+                                      { start(); });
         struct Row
         {
             double total, core, ui, prepare, present, drain;
@@ -297,22 +304,24 @@ int main(int argc, char **argv)
                 drain(*second);
                 window.pollEvents(running);
                 require(running && window.renderFrame(running, true, [&](bool layers)
-                {
+                                                      {
                     require(layers, "GPU fallback");
-                    return second->videoFrame(true);
-                }, true, {}), "GPU frame");
+                    return second->videoFrame(true); }, true, {}),
+                        "GPU frame");
                 const auto *main = ImGui::FindWindowByID(ImHashStr(Window::MainWindowId));
                 SDL_Texture *texture = nullptr;
                 for (const auto &command : main->DrawList->CmdBuffer)
                     if (command.UserCallback == Window::VideoDraw::render)
                         texture = static_cast<Window::VideoDraw *>(command.UserCallbackData)->texture;
                 require(texture && SDL_SetRenderTarget(renderer, target.get()) && SDL_SetRenderScale(renderer, 1, 1) &&
-                        SDL_RenderTexture(renderer, texture, nullptr, nullptr), "GPU target");
+                            SDL_RenderTexture(renderer, texture, nullptr, nullptr),
+                        "GPU target");
                 std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
                     SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
                 require(surface && surface->w == 160 && surface->h == 144 &&
-                        SDL_ConvertPixels(160, 144, surface->format, surface->pixels, surface->pitch,
-                                          SDL_PIXELFORMAT_ARGB8888, actual->data(), 640), "readback");
+                            SDL_ConvertPixels(160, 144, surface->format, surface->pixels, surface->pitch,
+                                              SDL_PIXELFORMAT_ARGB8888, actual->data(), 640),
+                        "readback");
                 require(SDL_SetRenderTarget(renderer, nullptr), "reset target");
                 const auto &expected = Window::prepareVideoFrame(board->framebuffer(), true, true, display, pocket, *filtered);
                 require(*actual == expected, "GPU pixel mismatch");

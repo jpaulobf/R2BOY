@@ -36,6 +36,22 @@ namespace
             throw std::runtime_error(message);
     }
 
+    template <typename Frame>
+    ImGuiWindow *openOption(ImGuiWindow *main, const char *label, Frame &&frame)
+    {
+        ImGui::ActivateItemByID(ImHashStr("Options", 0, main->GetID("##MenuBar")));
+        frame();
+        frame();
+        auto *options = ImGui::FindWindowByName("Options###Menu_00");
+        check(options && options->Active, "Options menu must open");
+        ImGui::ActivateItemByID(options->GetID(label));
+        frame();
+        frame();
+        auto *menu = ImGui::FindWindowByName("###Menu_01");
+        check(menu && menu->Active, label);
+        return menu;
+    }
+
     // Confirma que captura, falha, nova tentativa, Cancel e Default respeitam o rascunho.
     void keyboardDialogEditsTransactionally()
     {
@@ -465,23 +481,27 @@ namespace
             ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
             frame();
         };
-        for (const auto *label : {"File", "Display", "Audio", "Input", "Hacks", "Profiles", "Debug"})
+        for (const auto *label : {"File", "Options", "Profiles", "Debug", "Input", "Display"})
         {
             auto *main = mainWindowGui();
-            ImGui::ActivateItemByID(ImHashStr(label, 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
+            ImGuiWindow *menu = nullptr;
+            if (std::string(label) == "Display" || std::string(label) == "Input")
+                menu = openOption(main, label, frame);
+            else
+            {
+                ImGui::ActivateItemByID(ImHashStr(label, 0, main->GetID("##MenuBar")));
+                frame();
+                frame();
+            }
             if (!window.isMenuOpen())
                 throw std::runtime_error(std::string(label) + " menu must request emulation pause");
             check(!window.acceptsGameInput(), "open menu must suppress game input");
             if (std::string(label) == "Display")
             {
-                auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-                check(menu && menu->Active, "Display must open for submenu pause test");
                 ImGui::ActivateItemByID(menu->GetID("Palette Preset"));
                 frame();
                 frame();
-                auto *submenu = ImGui::FindWindowByName("Palette Preset###Menu_01");
+                auto *submenu = ImGui::FindWindowByName("Palette Preset###Menu_02");
                 check(submenu && submenu->Active && window.isMenuOpen(), "submenu must keep emulation paused");
                 escape();
                 check(window.isMenuOpen(), "closing a submenu must retain the parent menu pause");
@@ -492,6 +512,8 @@ namespace
             }
             else
             {
+                if (menu)
+                    escape();
                 escape();
                 check(!window.isMenuOpen(), "Escape must release menu pause when the last menu closes");
             }
@@ -517,11 +539,7 @@ namespace
         {
             auto *main = mainWindowGui();
             check(main != nullptr, "main window exists");
-            ImGui::ActivateItemByID(ImHashStr("Hacks", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Hacks###Menu_00");
-            check(menu && menu->Active, "Hacks menu opens");
+            auto *menu = openOption(main, "Hacks", frame);
             return menu;
         };
         const auto closeMenus = [&]()
@@ -532,7 +550,7 @@ namespace
         auto *menu = openHacks();
         ImGui::ActivateItemByID(menu->GetID("Rewind Level"));
         frame();
-        auto *levels = ImGui::FindWindowByName("Rewind Level###Menu_01");
+        auto *levels = ImGui::FindWindowByName("Rewind Level###Menu_02");
         check(!levels || !levels->Active, "Rewind Level is disabled until rewind is enabled");
         closeMenus();
         menu = openHacks();
@@ -548,7 +566,7 @@ namespace
             ImGui::ActivateItemByID(menu->GetID("Rewind Level"));
             frame();
             frame();
-            levels = ImGui::FindWindowByName("Rewind Level###Menu_01");
+            levels = ImGui::FindWindowByName("Rewind Level###Menu_02");
             check(levels && levels->Active, "Rewind Level opens when enabled");
             ImGui::ActivateItemByID(levels->GetID(labels[i]));
             frame();
@@ -588,11 +606,7 @@ namespace
         const auto select = [&](const char *label)
         {
             auto *main = mainWindowGui();
-            ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-            check(menu && menu->Active, "Display menu must open");
+            auto *menu = openOption(main, "Display", frame);
             ImGui::ActivateItemByID(menu->GetID(label));
             frame();
             ImGui::ClosePopupsOverWindow(main, false);
@@ -636,11 +650,7 @@ namespace
         const auto select = [&](const char *label)
         {
             auto *main = mainWindowGui();
-            ImGui::ActivateItemByID(ImHashStr("Audio", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Audio###Menu_00");
-            check(menu && menu->Active, "Audio menu must open");
+            auto *menu = openOption(main, "Audio", frame);
             ImGui::ActivateItemByID(menu->GetID(label));
             frame();
             ImGui::ClosePopupsOverWindow(main, false);
@@ -779,11 +789,7 @@ namespace
         const auto select = [&](const char *label)
         {
             auto *main = mainWindowGui();
-            ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-            check(menu && menu->Active, "Display menu must open for shortcut test");
+            auto *menu = openOption(main, "Display", frame);
             ImGui::ActivateItemByID(menu->GetID(label));
             frame();
             frame();
@@ -885,15 +891,11 @@ namespace
         {
             auto *main = mainWindowGui();
             check(main != nullptr, "main ImGui window must exist");
-            ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-            check(menu && menu->Active, "Display menu must open");
+            auto *menu = openOption(main, "Display", frame);
             ImGui::ActivateItemByID(menu->GetID("Shaders"));
             frame();
             frame();
-            auto *submenu = ImGui::FindWindowByName("Shaders###Menu_01");
+            auto *submenu = ImGui::FindWindowByName("Shaders###Menu_02");
             check(submenu && submenu->Active, "Shaders submenu must open");
             ImGui::ActivateItemByID(submenu->GetID(label));
             frame();
@@ -1077,11 +1079,7 @@ namespace
             const auto previous = driver();
             for (bool enable : {true, false})
             {
-                ImGui::ActivateItemByID(ImHashStr("Display", 0, mainWindowGui()->GetID("##MenuBar")));
-                frame();
-                frame();
-                auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-                check(menu && menu->Active, "GPU menu");
+                auto *menu = openOption(mainWindowGui(), "Display", frame);
                 ImGui::ActivateItemByID(menu->GetID("Render with GPU"));
                 frame();
                 frame();
@@ -1092,13 +1090,11 @@ namespace
                     break;
                 }
                 check(driver() == (enable ? SDL_GPU_RENDERER : previous), "GPU switch and restore");
-                ImGui::ActivateItemByID(ImHashStr("Display", 0, mainWindowGui()->GetID("##MenuBar")));
-                frame();
-                frame();
+                menu = openOption(mainWindowGui(), "Display", frame);
                 ImGui::ActivateItemByID(menu->GetID("Render"));
                 frame();
                 frame();
-                auto *render = ImGui::FindWindowByName("Render###Menu_01");
+                auto *render = ImGui::FindWindowByName("Render###Menu_02");
                 check(bool(render && render->Active) == !enable, "Render must open only outside GPU mode");
                 ImGui::ClosePopupToLevel(0, true);
                 frame();
@@ -1140,15 +1136,11 @@ namespace
         const auto select = [&](const Window::RenderBackend &backend)
         {
             const auto previous = driver();
-            ImGui::ActivateItemByID(ImHashStr("Display", 0, mainWindowGui()->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-            check(menu && menu->Active, "Display menu must open");
+            auto *menu = openOption(mainWindowGui(), "Display", frame);
             ImGui::ActivateItemByID(menu->GetID("Render"));
             frame();
             frame();
-            auto *render = ImGui::FindWindowByName("Render###Menu_01");
+            auto *render = ImGui::FindWindowByName("Render###Menu_02");
             check(render && render->Active, "Render submenu must open");
             ImGui::ActivateItemByID(render->GetID(backend.label));
             frame();
@@ -1540,11 +1532,7 @@ namespace
         const auto select = [&](const char *label)
         {
             auto *main = mainWindowGui();
-            ImGui::ActivateItemByID(ImHashStr("Display", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Display###Menu_00");
-            check(menu && menu->Active, "Display menu must open");
+            auto *menu = openOption(main, "Display", frame);
             ImGui::ActivateItemByID(menu->GetID(label));
             frame();
             frame();
@@ -1679,11 +1667,7 @@ namespace
             auto *main = mainWindowGui();
             ImGui::ClosePopupsOverWindow(main, false);
             frame();
-            ImGui::ActivateItemByID(ImHashStr("Hacks", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Hacks###Menu_00");
-            check(menu && menu->Active, "Hacks menu must open");
+            auto *menu = openOption(main, "Hacks", frame);
             ImGui::ActivateItemByID(menu->GetID(label));
             frame();
             ImGui::ClosePopupsOverWindow(main, false);
@@ -1744,11 +1728,7 @@ namespace
             auto *main = mainWindowGui();
             ImGui::ClosePopupsOverWindow(main, false);
             frame();
-            ImGui::ActivateItemByID(ImHashStr("Hacks", 0, main->GetID("##MenuBar")));
-            frame();
-            frame();
-            auto *menu = ImGui::FindWindowByName("Hacks###Menu_00");
-            check(menu && menu->Active, "Hacks menu must open for multiplier selection");
+            auto *menu = openOption(main, "Hacks", frame);
             auto &io = ImGui::GetIO();
             const auto &style = ImGui::GetStyle();
             const float rowHeight = ImGui::GetFontSize() + style.ItemSpacing.y;
@@ -1822,7 +1802,7 @@ namespace
         const auto selectPalette = [&](const char *label)
         {
             select("Palette Preset");
-            auto *submenu = ImGui::FindWindowByName("Palette Preset###Menu_01");
+            auto *submenu = ImGui::FindWindowByName("Palette Preset###Menu_02");
             check(submenu && submenu->Active, "Palette Preset submenu must open");
             ImGui::ActivateItemByID(submenu->GetID(label));
             frame();
@@ -1862,7 +1842,7 @@ namespace
         for (int level = 0; level < 5; ++level)
         {
             select("Scanlines Level");
-            auto *submenu = ImGui::FindWindowByName("Scanlines Level###Menu_01");
+            auto *submenu = ImGui::FindWindowByName("Scanlines Level###Menu_02");
             check(submenu && submenu->Active, "scanlines level submenu must open");
             ImGui::ActivateItemByID(submenu->GetID(levels[level]));
             frame();
